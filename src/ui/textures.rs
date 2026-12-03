@@ -92,6 +92,10 @@ impl Textures {
         self.map.insert(key.to_string(), Some(t));
         id
     }
+    /// Remember that a texture can't be made, so it isn't tried again every frame.
+    pub fn mark_missing(&mut self, key: &str) {
+        self.map.insert(key.to_string(), None);
+    }
     pub fn get(&self, key: &str) -> Option<Option<TextureId>> {
         self.map.get(key).map(|t| t.as_ref().map(|t| t.id()))
     }

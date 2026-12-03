@@ -152,13 +152,7 @@ pub fn tick(app: &mut Flare) {
     dictation::tick(app);
     updater::tick(app);
     mcp::tick(app);
-    let ctx = app.ctx.clone();
-    if let Some(v) = app.stack.last_mut() {
-        if let Body::Custom(_) = v.body {
-            // custom views tick themselves
-        }
-    }
-    let _ = ctx;
+    scripts::tick(app);
     // Let the top custom view do background work (streams, timers).
     if let Some(mut v) = app.stack.pop() {
         if let Body::Custom(c) = &mut v.body {
