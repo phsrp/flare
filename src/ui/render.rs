@@ -404,11 +404,10 @@ impl Flare {
             text_at(&p, pos2(b.min.x + 10.0, cy), Align2::LEFT_CENTER, &label, font(13.0), t.text, w);
             glyph(&p, pos2(b.max.x - 13.0, cy), super::icons::CARET_DOWN, 12.0, t.text2);
             let popup_id = id.with("popup");
-            if resp.clicked() {
-                egui::Popup::toggle_id(ui.ctx(), popup_id);
-            }
+            // Opens on click and closes on a click anywhere (from_response alone is always open).
+            let toggle = resp.clicked().then_some(egui::SetOpenCommand::Toggle);
             let mut picked = None;
-            egui::Popup::from_response(&resp).id(popup_id).frame(egui::Frame::popup(ui.style()).fill(t.panel).stroke(Stroke::new(1.0, t.border)).corner_radius(r(9.0))).show(|ui| {
+            egui::Popup::from_response(&resp).id(popup_id).open_memory(toggle).frame(egui::Frame::popup(ui.style()).fill(t.panel).stroke(Stroke::new(1.0, t.border)).corner_radius(r(9.0))).show(|ui| {
                 ui.set_min_width(w.max(170.0));
                 for (val, title) in &acc.options {
                     let sel = *val == acc.value;

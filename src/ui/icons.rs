@@ -3181,6 +3181,7 @@ pub fn lucide(name: &str) -> &'static str {
         "Wand2" => MAGIC_WAND,
         "WandSparkles" => MAGIC_WAND,
         "Wrench" => WRENCH,
+        "Blocks" => PUZZLE_PIECE,
         "Zap" => LIGHTNING,
         "Lock" => LOCK,
         "Moon" => MOON,
