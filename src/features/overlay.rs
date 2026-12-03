@@ -68,6 +68,19 @@ fn bottom_center(app: &Flare, size: egui::Vec2, from_bottom: f32) -> Pos2 {
     pos2(work.x as f32 / s + (work.w as f32 / s - size.x) / 2.0, (work.y + work.h) as f32 / s - size.y - from_bottom)
 }
 
+/// Remove Windows' square drop shadow from an overlay window (once per window).
+pub fn strip_frame(title: &str) {
+    thread_local! {
+        static DONE: std::cell::RefCell<std::collections::HashSet<isize>> = Default::default();
+    }
+    let h = win::find_own_window(title);
+    if h != 0 && DONE.with(|d| d.borrow_mut().insert(h)) {
+        win::frame_shadow(h, false);
+        win::set_ex_style(h, 0x80, 0x40000); // tool window: not in Alt+Tab or the taskbar
+        crate::service::watch_window(h, false);
+    }
+}
+
 fn popup(title: &str, pos: Pos2, size: egui::Vec2, passthrough: bool) -> ViewportBuilder {
     ViewportBuilder::default()
         .with_title(title)
@@ -166,6 +179,12 @@ pub fn show(app: &mut Flare, ctx: &egui::Context) {
     show_picker(app, ctx);
     if app.overlay.notes_open {
         super::notes::window(app, ctx);
+    }
+    let o = &app.overlay;
+    for (on, title) in [(o.hud.is_some(), "Flare HUD"), (o.pill.is_some(), "Flare Dictation"), (o.confetti.is_some(), "Flare Confetti"), (o.picker.is_some(), "Flare Color Picker"), (o.notes_open, "Floating Notes")] {
+        if on {
+            strip_frame(title);
+        }
     }
 }
 

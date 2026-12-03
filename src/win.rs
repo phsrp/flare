@@ -346,6 +346,17 @@ pub fn border_color(h: isize, color: Option<Option<[u8; 3]>>) {
     };
     dwm_set(h, DWMWA_BORDER_COLOR, v);
 }
+/// No Windows drop shadow / outline around the (transparent) window rectangle. Flare draws its own.
+pub fn frame_shadow(h: isize, on: bool) {
+    // DWMNCRP_USEWINDOWSTYLE = 0, DWMNCRP_DISABLED = 1
+    dwm_set(h, DWMWA_NCRENDERING_POLICY, if on { 0 } else { 1 });
+}
+/// A top-level window of this process with exactly this title.
+pub fn find_own_window(title: &str) -> isize {
+    let t = wide(title);
+    let h = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(t.as_ptr())) }.map(|h| h.0 as isize).unwrap_or(0);
+    if h != 0 && window_pid(h) == std::process::id() { h } else { 0 }
+}
 pub fn dark_frame(h: isize, dark: bool) {
     dwm_set(h, DWMWA_USE_IMMERSIVE_DARK_MODE, dark as u32);
 }
@@ -372,11 +383,16 @@ pub fn set_alpha(h: isize, a: u8) {
     }
 }
 /// Mouse clicks go straight through to whatever is underneath.
+/// Parked (on): clicks pass through, and Windows never hands it focus when another window closes
+/// (WS_EX_NOACTIVATE), or your typing would go to an invisible window.
 pub fn set_click_through(h: isize, on: bool) {
+    const TRANSPARENT: u32 = 0x20;
+    const LAYERED: u32 = 0x80000;
+    const NOACTIVATE: u32 = 0x0800_0000;
     if on {
-        set_ex_style(h, 0x20 | 0x80000, 0);
+        set_ex_style(h, TRANSPARENT | LAYERED | NOACTIVATE, 0);
     } else {
-        set_ex_style(h, 0x80000, 0x20);
+        set_ex_style(h, LAYERED, TRANSPARENT | NOACTIVATE);
     }
 }
 pub fn set_pos(h: isize, x: i32, y: i32, w: i32, hh: i32, topmost: bool) {

@@ -75,8 +75,26 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_DEFER: u32 = WM_APP + 3;
 const TAP_MS: u32 = 450; // released sooner = tap (Flare); held longer = Start menu
 
+static WAKE_TX: OnceLock<std::sync::mpsc::SyncSender<()>> = OnceLock::new();
+
+/// Waking the UI (egui's request_repaint) takes a lock the UI thread may hold, so it runs on its own
+/// thread: the hook callbacks never wait on anything, or Windows would silently remove the hooks.
 pub fn set_waker(f: impl Fn() + Send + Sync + 'static) {
     let _ = WAKER.set(Box::new(f));
+    let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let _ = WAKE_TX.set(tx);
+    let _ = std::thread::Builder::new().name("flare-waker".into()).spawn(move || {
+        for _ in rx {
+            if let Some(w) = WAKER.get() {
+                w();
+            }
+        }
+    });
+}
+fn wake() {
+    if let Some(tx) = WAKE_TX.get() {
+        let _ = tx.try_send(()); // full = a wake is already on its way
+    }
 }
 /// Test-mode log (FLARE_TEST_INPUT=1) in %TEMP%\flare-test.log. Never on for normal use.
 pub fn test_log(line: &str) {
@@ -102,9 +120,7 @@ fn emit(e: Event) {
     if let Some(tx) = TX.get() {
         let _ = tx.send(e);
     }
-    if let Some(w) = WAKER.get() {
-        w();
-    }
+    wake();
 }
 pub fn send(cmd: Cmd) {
     CMDS.lock().unwrap().push(cmd);
@@ -186,6 +202,7 @@ fn on_key(vk: u32, down: bool, time: u32, injected: bool) -> bool {
                 if !k.win_down {
                     k.win_down = true;
                     k.win_at = time;
+                    HOOK_WIN_AT.store(time.max(1), Relaxed);
                     // Ctrl already held when Win goes down = Ctrl+Win, never a tap.
                     k.combo = k.ctrl_down;
                     // Windows only opens Start for Win pressed and released alone: an unassigned key in
@@ -357,6 +374,127 @@ unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
     unsafe { CallNextHookEx(None, code, w, l) }
 }
 
+// ------------------------------------------------------------------ Win key while a Flare window has focus
+// Windows doesn't call our low-level hook for keys that go to Flare's own windows, so the same
+// tap / hold / Ctrl+Win logic also runs from those windows' message handler (only for presses the
+// hook didn't see, so nothing happens twice).
+static HOOK_WIN_AT: AtomicU32 = AtomicU32::new(0);
+/// The launcher is on screen (set by the UI). Parked, it must never keep the focus.
+pub static LAUNCHER_SHOWN: AtomicBool = AtomicBool::new(false);
+const WM_HAND_OFF: u32 = WM_APP + 9;
+
+#[derive(Default)]
+struct WinFallback {
+    down: bool,
+    at: u32,
+    combo: bool,
+    holding: bool,
+}
+thread_local! {
+    static FALLBACK: RefCell<WinFallback> = RefCell::new(WinFallback::default());
+}
+
+unsafe extern "system" fn window_keys(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: usize, launcher: usize) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
+                let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+                let repeat = down && (l.0 >> 30) & 1 == 1;
+                if !repeat && !CFG.paused.load(Relaxed) {
+                    window_key(w.0 as u32, down, GetMessageTime() as u32);
+                }
+            }
+            // Windows sometimes activates the parked (invisible) launcher when another window closes:
+            // hand the focus to the app underneath so your typing doesn't vanish.
+            WM_ACTIVATE if launcher == 1 => {
+                test_log(&format!("launcher WM_ACTIVATE {} shown={}", w.0 & 0xFFFF, LAUNCHER_SHOWN.load(Relaxed)));
+                if (w.0 & 0xFFFF) != 0 && !LAUNCHER_SHOWN.load(Relaxed) {
+                    let _ = PostMessageW(Some(hwnd), WM_HAND_OFF, WPARAM(0), LPARAM(0));
+                }
+            }
+            WM_HAND_OFF => {
+                let fg = GetForegroundWindow() == hwnd;
+                if !LAUNCHER_SHOWN.load(Relaxed) && fg {
+                    let top = win::list_windows().first().map(|w| (w.hwnd, w.title.clone()));
+                    let ok = top.as_ref().is_some_and(|t| win::focus(t.0));
+                    test_log(&format!("hand-off ok={ok} to {:?}", top.map(|t| t.1.chars().take(20).collect::<String>())));
+                } else {
+                    test_log(&format!("hand-off skipped fg={fg}"));
+                }
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, msg, w, l)
+    }
+}
+
+fn window_key(vk: u32, down: bool, time: u32) {
+    if vk == VK_DUMMY as u32 {
+        return; // our own "keep Start closed" key
+    }
+    if is_win(vk) || is_ctrl(vk) {
+        test_log(&format!("window key vk={vk:#x} down={down}"));
+    }
+    FALLBACK.with(|f| {
+        let f = &mut *f.borrow_mut();
+        let ctrl = win::is_down(0x11);
+        if is_win(vk) {
+            if down {
+                if f.down {
+                    return;
+                }
+                // The hook already handled this press.
+                let hook_at = HOOK_WIN_AT.load(Relaxed);
+                if hook_at != 0 && time.wrapping_sub(hook_at) < 250 {
+                    return;
+                }
+                f.down = true;
+                f.at = time;
+                f.combo = ctrl;
+                if wants_win() {
+                    win::tap(VK_DUMMY); // keeps Start closed
+                }
+            } else if f.down {
+                f.down = false;
+                if CFG.win_key.load(Relaxed) && !f.combo {
+                    if time.wrapping_sub(f.at) < TAP_MS {
+                        emit(Event::WinTap);
+                    } else {
+                        win::combo(&[0x11], 0x1B);
+                    }
+                }
+            }
+        } else if is_ctrl(vk) && down && f.down {
+            f.combo = true;
+        } else if down && f.down && !is_modifier(vk) {
+            f.combo = true;
+            if f.holding {
+                f.holding = false;
+                emit(Event::HoldCancel);
+            }
+        }
+        // Hold Ctrl+Win to talk.
+        if CFG.hold.load(Relaxed) {
+            let both = f.down && (ctrl || (is_ctrl(vk) && down)) && !(is_ctrl(vk) && !down);
+            if both && !f.holding {
+                f.holding = true;
+                emit(Event::HoldStart);
+            } else if !both && f.holding {
+                f.holding = false;
+                emit(Event::HoldEnd);
+            }
+        }
+    });
+}
+
+/// Watch a Flare window for the Win key (and, for the launcher, keep it from holding focus while parked).
+pub fn watch_window(hwnd: isize, launcher: bool) {
+    unsafe {
+        let _ = SetWindowSubclass(HWND(hwnd as _), Some(window_keys), 1, launcher as usize);
+    }
+}
+
 unsafe fn install_hooks() {
     unsafe {
         HOOKS.with(|h| {
@@ -523,7 +661,8 @@ unsafe fn thread_main() {
         add_tray(hwnd);
         let _ = AddClipboardFormatListener(hwnd);
         install_hooks();
-        SetTimer(Some(hwnd), 1, 5 * 60 * 1000, None);
+        // Windows silently removes a low-level hook that ever answers too slowly; re-adding it is cheap.
+        SetTimer(Some(hwnd), 1, 20 * 1000, None);
         let mut registered = vec![];
         handle_cmds(hwnd, &mut registered);
 

@@ -125,6 +125,7 @@ impl Flare {
             started: Instant::now(),
         };
         app.setup_window();
+        app.style_egui();
         app.apply_settings_effects(true);
         crate::features::init(&mut app);
         let root = crate::features::root::view();
@@ -148,6 +149,7 @@ impl Flare {
         // Tool window: never in the taskbar or Alt+Tab. Layered so the whole window can fade.
         win::set_ex_style(h, 0x80 | 0x80000, 0x40000);
         win::disable_transitions(h);
+        service::watch_window(h, true);
         win::set_alpha(h, 0);
         win::set_click_through(h, true);
         self.apply_glass();
@@ -156,6 +158,7 @@ impl Flare {
 
     pub fn apply_glass(&mut self) {
         let h = self.hwnd;
+        win::frame_shadow(h, self.s.glass);
         if self.s.glass {
             win::backdrop(h, true);
             win::dark_frame(h, self.theme.dark);
@@ -178,7 +181,31 @@ impl Flare {
         self.system_dark = win::system_dark();
         self.theme = Theme::new(&self.s.theme, self.s.glass, &self.s.accent, self.system_dark);
         self.apply_glass();
+        self.style_egui();
         self.ctx.request_repaint();
+    }
+
+    /// egui's own colors (markdown, text fields) follow Flare's theme.
+    pub fn style_egui(&self) {
+        let t = self.theme.clone();
+        self.ctx.all_styles_mut(|st| {
+            let v = &mut st.visuals;
+            v.dark_mode = t.dark;
+            v.panel_fill = egui::Color32::TRANSPARENT;
+            v.window_fill = egui::Color32::TRANSPARENT;
+            v.override_text_color = None;
+            v.widgets.noninteractive.fg_stroke.color = t.text;
+            v.widgets.inactive.fg_stroke.color = t.text;
+            v.widgets.hovered.fg_stroke.color = t.text;
+            v.widgets.active.fg_stroke.color = t.text; // "strong" text: bold and headings
+            v.widgets.noninteractive.bg_stroke.color = t.border;
+            v.hyperlink_color = t.accent;
+            v.selection.bg_fill = t.accent.gamma_multiply(0.35);
+            v.selection.stroke.color = t.accent;
+            v.text_cursor.stroke.color = t.accent;
+            v.extreme_bg_color = t.code;
+            v.faint_bg_color = t.code;
+        });
     }
 
     /// Everything that has to happen outside the UI when settings change.
@@ -265,6 +292,7 @@ impl Flare {
         let wy = work.y + (work.h as f32 * 0.22) as i32;
         win::set_pos(self.hwnd, wx, wy, size.x as i32, size.y as i32, true);
         win::set_click_through(self.hwnd, false);
+        service::LAUNCHER_SHOWN.store(true, std::sync::atomic::Ordering::Relaxed);
         win::focus(self.hwnd);
         self.focus_search = true;
         if was {
@@ -303,6 +331,7 @@ impl Flare {
     }
 
     fn park(&mut self) {
+        service::LAUNCHER_SHOWN.store(false, std::sync::atomic::Ordering::Relaxed);
         self.set_alpha(0.0);
         win::set_click_through(self.hwnd, true);
         let fg = win::foreground();
