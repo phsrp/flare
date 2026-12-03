@@ -189,10 +189,22 @@ impl Flare {
     pub fn style_egui(&self) {
         let t = self.theme.clone();
         self.ctx.all_styles_mut(|st| {
+            st.visuals = if t.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
             let v = &mut st.visuals;
-            v.dark_mode = t.dark;
             v.panel_fill = egui::Color32::TRANSPARENT;
-            v.window_fill = egui::Color32::TRANSPARENT;
+            // Popups (dropdown menus, color picker) need a solid background.
+            v.window_fill = t.bg_solid;
+            v.window_stroke.color = t.border;
+            // Checkboxes, buttons, combo boxes: theme fills so the tick and labels stay readable.
+            for (w, fill) in [(&mut v.widgets.inactive, t.field), (&mut v.widgets.hovered, t.hover), (&mut v.widgets.active, t.sel), (&mut v.widgets.open, t.sel)] {
+                w.bg_fill = fill;
+                w.weak_bg_fill = fill;
+                w.bg_stroke.color = t.border;
+            }
+            v.widgets.hovered.bg_stroke.color = t.accent.gamma_multiply(0.6);
+            v.widgets.noninteractive.bg_fill = t.field;
+            v.widgets.noninteractive.weak_bg_fill = t.field;
+            v.widgets.open.fg_stroke.color = t.text;
             v.override_text_color = None;
             v.widgets.noninteractive.fg_stroke.color = t.text;
             v.widgets.inactive.fg_stroke.color = t.text;
