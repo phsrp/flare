@@ -40,7 +40,7 @@ pub struct Overlay {
     pub pill: Option<Pill>,
     pub notes_open: bool,
     pub notes_pinned: bool,
-    notes_focus: bool,
+    pub notes_focus: bool,
     confetti: Option<(Instant, Vec<Particle>, R)>,
     picker: Option<Picker>,
     picker_request: bool,

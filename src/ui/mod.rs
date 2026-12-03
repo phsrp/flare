@@ -335,7 +335,11 @@ impl Flare {
         self.set_alpha(0.0);
         win::set_click_through(self.hwnd, true);
         let fg = win::foreground();
-        if fg == self.hwnd || fg == 0 {
+        // Opening floating notes from the launcher: the notes window gets the focus, not the old app.
+        let notes = if self.overlay.notes_open { win::find_own_window("Floating Notes") } else { 0 };
+        if notes != 0 && (fg == self.hwnd || fg == 0 || fg == notes) {
+            win::focus(notes);
+        } else if fg == self.hwnd || fg == 0 {
             if !win::focus(self.prev_hwnd) {
                 win::show(self.hwnd, 7); // SW_SHOWMINNOACTIVE-like nudge isn't needed; just drop focus
             }

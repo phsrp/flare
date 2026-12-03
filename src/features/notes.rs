@@ -73,6 +73,7 @@ pub fn toggle(app: &mut Flare) {
     load();
     app.overlay.notes_open = !app.overlay.notes_open;
     if app.overlay.notes_open {
+        app.overlay.notes_focus = true;
         app.hide();
     } else {
         save();
@@ -84,6 +85,7 @@ fn open(app: &mut Flare, id: &str) {
     load();
     NOTES.with(|n| n.borrow_mut().active = id.to_string());
     app.overlay.notes_open = true;
+    app.overlay.notes_focus = true;
     app.hide();
 }
 
@@ -174,6 +176,8 @@ pub fn window(app: &mut Flare, ctx: &egui::Context) {
         builder = builder.with_always_on_top();
     }
     let mut md_cache = std::mem::take(&mut app.st.md_cache);
+    let mut want_focus = app.overlay.notes_focus;
+    let mut focused = false;
     ctx.show_viewport_immediate(ViewportId::from_hash_of("flare-notes"), builder, |ui, _| {
         let rect = ui.max_rect();
         let p = ui.painter().clone();
@@ -247,6 +251,12 @@ pub fn window(app: &mut Flare, ctx: &egui::Context) {
                                 .hint_text("Start typing…"),
                         );
                         changed = resp.changed();
+                        // Put the cursor in the note when it opens (once the window has the keyboard).
+                        if want_focus && ui.ctx().input(|i| i.focused) {
+                            resp.request_focus();
+                            want_focus = false;
+                            focused = true;
+                        }
                     }
                 });
             });
@@ -282,6 +292,26 @@ pub fn window(app: &mut Flare, ctx: &egui::Context) {
         }
     });
     app.st.md_cache = md_cache;
+    thread_local! {
+        static TRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    if focused || !want_focus {
+        TRIES.with(|t| t.set(0));
+    }
+    if focused {
+        app.overlay.notes_focus = false;
+    } else if want_focus && TRIES.with(|t| t.replace(t.get() + 1)) > 40 {
+        app.overlay.notes_focus = false; // give up quietly
+    } else if want_focus {
+        // Bring the notes window forward once the launcher is out of the way.
+        if !app.is_shown() {
+            let h = crate::win::find_own_window("Floating Notes");
+            if h != 0 && crate::win::foreground() != h {
+                crate::win::focus(h);
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(30));
+    }
     if toggle_pin {
         app.overlay.notes_pinned = !app.overlay.notes_pinned;
     }
