@@ -1,0 +1,12 @@
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg"><defs>
+ <linearGradient id="red" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff7d6b"/><stop offset="1" stop-color="#ee3d5c"/></linearGradient>
+ <linearGradient id="ember" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff9a5c"/><stop offset=".55" stop-color="#ff5a5f"/><stop offset="1" stop-color="#d9306b"/></linearGradient>
+ <linearGradient id="rose" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6a96b"/><stop offset=".5" stop-color="#eb6f92"/><stop offset="1" stop-color="#b4457a"/></linearGradient>
+ <radialGradient id="sheen" cx=".2" cy=".1" r=".9"><stop offset="0" stop-color="#fff" stop-opacity=".28"/><stop offset=".6" stop-color="#fff" stop-opacity="0"/></radialGradient>
+ <filter id="sh" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#5a0a20" flood-opacity=".35"/></filter>
+ <pattern id="stripes" width="30" height="30" patternUnits="userSpaceOnUse" patternTransform="rotate(-35)"><rect width="30" height="21" fill="#fff"/></pattern>
+ <mask id="cut"><rect width="256" height="256" fill="#fff"/><path d="M40 196 L216 84" stroke="#000" stroke-width="13"/></mask></defs>
+<rect x="8" y="8" width="240" height="240" rx="56" fill="url(#rose)"/>
+<rect x="8" y="8" width="240" height="240" rx="56" fill="url(#sheen)"/>
+<rect x="9" y="9" width="238" height="238" rx="55" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="2"/>
+<g filter="url(#sh)"><path d="M162 30 L66 146 L128 146 L94 226 L190 110 L128 110 Z" fill="#fff"/><path d="M128 128 L190 110 L94 226 Z" fill="#fbe0e6"/></g></svg>
