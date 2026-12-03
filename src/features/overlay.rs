@@ -75,7 +75,7 @@ pub fn strip_frame(title: &str) {
     }
     let h = win::find_own_window(title);
     if h != 0 && DONE.with(|d| d.borrow_mut().insert(h)) {
-        win::frame_shadow(h, false);
+        win::no_frame_shadow(h);
         win::set_ex_style(h, 0x80, 0x40000); // tool window: not in Alt+Tab or the taskbar
         crate::service::watch_window(h, false);
     }

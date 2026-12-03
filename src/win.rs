@@ -346,10 +346,15 @@ pub fn border_color(h: isize, color: Option<Option<[u8; 3]>>) {
     };
     dwm_set(h, DWMWA_BORDER_COLOR, v);
 }
-/// No Windows drop shadow / outline around the (transparent) window rectangle. Flare draws its own.
-pub fn frame_shadow(h: isize, on: bool) {
-    // DWMNCRP_USEWINDOWSTYLE = 0, DWMNCRP_DISABLED = 1
-    dwm_set(h, DWMWA_NCRENDERING_POLICY, if on { 0 } else { 1 });
+/// How Windows renders the non-client frame. Glass windows use the window style. Solid windows keep
+/// it enabled: disabling it makes Windows 11 draw a grey 1-pixel line along the window's top edge.
+pub fn frame_shadow(h: isize, glass: bool) {
+    // DWMNCRP_USEWINDOWSTYLE = 0, DWMNCRP_ENABLED = 2
+    dwm_set(h, DWMWA_NCRENDERING_POLICY, if glass { 0 } else { 2 });
+}
+/// No Windows square drop shadow around a small overlay window (HUD, dictation pill, notes).
+pub fn no_frame_shadow(h: isize) {
+    dwm_set(h, DWMWA_NCRENDERING_POLICY, 1); // DWMNCRP_DISABLED
 }
 /// A top-level window of this process with exactly this title.
 pub fn find_own_window(title: &str) -> isize {
