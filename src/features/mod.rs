@@ -149,7 +149,16 @@ pub fn init(app: &mut Flare) {
             app.later(move |app| {
                 let (cmd, q) = spec.split_once(':').map(|(a, b)| (a.to_string(), Some(b.to_string()))).unwrap_or((spec.clone(), None));
                 app.show(None);
-                run_command(app, &cmd, Opts { query: q, ..Default::default() });
+                // "root:text" types into the root search; a query starting with '!' is sent at once.
+                if cmd == "root" {
+                    if let Some(v) = app.stack.last_mut() {
+                        v.query = q.unwrap_or_default();
+                    }
+                    return;
+                }
+                let send = q.as_deref().is_some_and(|q| q.starts_with('!'));
+                let query = q.map(|q| q.trim_start_matches('!').to_string());
+                run_command(app, &cmd, Opts { query, send, ..Default::default() });
             });
         }
     }
