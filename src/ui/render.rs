@@ -151,6 +151,9 @@ impl Flare {
         }
         let mut body_ui = ui.new_child(UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
         body_ui.set_clip_rect(body);
+        if !matches!(v.body, Body::Form(_) | Body::Custom(_)) {
+            self.st.field_focused = false;
+        }
         match &v.body {
             Body::List => self.list_body(&mut body_ui, &mut v, body),
             Body::Grid(cols) => {
@@ -166,6 +169,9 @@ impl Flare {
                         c.accessory(self, &a.value);
                     }
                     c.ui(self, &mut body_ui, &mut q);
+                    // A text box of the view's own has focus: the search bar mustn't grab it back.
+                    let search = egui::Id::new("search");
+                    self.st.field_focused = ui.ctx().memory(|m| m.focused()).is_some_and(|id| id != search);
                     v.query = q;
                     v.body = Body::Custom(c);
                 }
@@ -337,7 +343,7 @@ impl Flare {
     }
 
     fn run_shortcut(&mut self, v: &mut View, combo: &str) -> bool {
-        let in_textarea = matches!(&v.body, Body::Form(f) if self.st.textarea_focused && !f.fields.is_empty());
+        let in_textarea = matches!(&v.body, Body::Form(f) if self.st.textarea_focused && !f.fields.is_empty()) || (matches!(&v.body, Body::Custom(_)) && self.st.field_focused);
         let acts = self.current_actions(v);
         if combo == "enter" && !in_textarea {
             if let Body::Form(f) = &v.body {
