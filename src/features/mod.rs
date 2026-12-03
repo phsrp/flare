@@ -143,6 +143,16 @@ pub fn init(app: &mut Flare) {
     ai::init(app);
     notes::init(app);
     updater::init(app);
+    // Automated UI checks only: FLARE_TEST_INPUT=1 FLARE_TEST_OPEN=command[:query]
+    if std::env::var("FLARE_TEST_INPUT").is_ok_and(|v| v == "1") {
+        if let Ok(spec) = std::env::var("FLARE_TEST_OPEN") {
+            app.later(move |app| {
+                let (cmd, q) = spec.split_once(':').map(|(a, b)| (a.to_string(), Some(b.to_string()))).unwrap_or((spec.clone(), None));
+                app.show(None);
+                run_command(app, &cmd, Opts { query: q, ..Default::default() });
+            });
+        }
+    }
 }
 
 pub fn tick(app: &mut Flare) {

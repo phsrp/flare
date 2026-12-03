@@ -232,6 +232,17 @@ fn paste_entry(app: &mut Flare, id: &str, plain: bool) {
     }
 }
 
+/// Delete every entry that isn't pinned (and its saved image).
+pub fn clear_unpinned(app: &mut Flare) {
+    for e in app.st.clip.list.iter().filter(|e| !e.pinned) {
+        if let Some(img) = &e.image {
+            let _ = std::fs::remove_file(img);
+        }
+    }
+    app.st.clip.list.retain(|e| e.pinned);
+    persist(app);
+}
+
 /// Put something on the clipboard just long enough to paste it, then put your clipboard back.
 pub fn paste_temporary(data: &ClipData, restore_ms: u64) {
     let data = match data {
@@ -390,15 +401,7 @@ fn item(e: &Entry) -> Item {
         }
     }).danger().key("ctrl+x"));
     it.actions.push(Action::new("Delete All Entries", l("Trash2"), |app| {
-        app.confirm("Delete all clipboard history?", "Pinned entries are kept. This cannot be undone.", "Delete All", true, |app| {
-            for e in app.st.clip.list.iter().filter(|e| !e.pinned) {
-                if let Some(img) = &e.image {
-                    let _ = std::fs::remove_file(img);
-                }
-            }
-            app.st.clip.list.retain(|e| e.pinned);
-            persist(app);
-        });
+        app.confirm("Delete all clipboard history?", "Pinned entries are kept. This cannot be undone.", "Delete All", true, clear_unpinned);
     }).danger().key("ctrl+shift+x"));
     it
 }

@@ -261,7 +261,7 @@ impl Flare {
             }
             return true;
         }
-        if matches!(&v.body, Body::Form(f) if f.recording.is_some()) {
+        if matches!(&v.body, Body::Form(f) if f.recording.is_some()) || matches!(&v.body, Body::Custom(c) if c.captures_keys()) {
             return false; // the shortcut recorder gets the keys
         }
         if let Some(f) = v.on_key.clone() {

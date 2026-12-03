@@ -37,11 +37,26 @@ fn already_running() -> bool {
     }
 }
 
+fn wait_for_exit(pid: u32) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(h, 8000);
+            let _ = CloseHandle(h);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--selftest") {
         selftest::run(&args[1..]);
         return;
+    }
+    // Restart / update: wait for the old copy to exit first.
+    if let Some(pid) = args.iter().position(|a| a == "--after").and_then(|i| args.get(i + 1)).and_then(|p| p.parse::<u32>().ok()) {
+        wait_for_exit(pid);
     }
     if already_running() {
         return;

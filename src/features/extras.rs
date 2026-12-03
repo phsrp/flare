@@ -96,7 +96,7 @@ pub fn open_quicklink(app: &mut Flare, q: &Quicklink, o: Opts) {
     app.push(f);
 }
 
-fn save_quicklinks(app: &mut Flare) {
+pub fn save_quicklinks(app: &mut Flare) {
     crate::store::save("quicklinks", &app.st.quicklinks);
 }
 

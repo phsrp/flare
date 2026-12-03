@@ -30,7 +30,7 @@ fn sync_keys(app: &Flare) {
     }
 }
 
-fn save_all(app: &mut Flare) {
+pub fn save_all(app: &mut Flare) {
     crate::store::save("snippets", &app.st.snippets);
     sync_keys(app);
 }

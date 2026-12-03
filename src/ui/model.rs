@@ -226,6 +226,10 @@ pub trait Custom {
         true
     }
     fn tick(&mut self, _app: &mut Flare) {}
+    /// True while the view records a shortcut itself (the launcher's own keys stay out of the way).
+    fn captures_keys(&self) -> bool {
+        false
+    }
     /// Called each frame with the search bar dropdown's current value.
     fn accessory(&mut self, _app: &mut Flare, _value: &str) {}
     fn as_any(&mut self) -> &mut dyn std::any::Any;
