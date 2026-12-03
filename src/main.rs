@@ -4,6 +4,7 @@ mod brand;
 mod features;
 mod hotkey;
 mod secret;
+mod selftest;
 mod service;
 mod store;
 mod ui;
@@ -37,6 +38,11 @@ fn already_running() -> bool {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--selftest") {
+        selftest::run(&args[1..]);
+        return;
+    }
     if already_running() {
         return;
     }

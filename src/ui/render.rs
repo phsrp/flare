@@ -162,6 +162,9 @@ impl Flare {
             Body::Custom(_) => {
                 if let Body::Custom(mut c) = std::mem::replace(&mut v.body, Body::List) {
                     let mut q = std::mem::take(&mut v.query);
+                    if let Some(a) = &v.accessory {
+                        c.accessory(self, &a.value);
+                    }
                     c.ui(self, &mut body_ui, &mut q);
                     v.query = q;
                     v.body = Body::Custom(c);

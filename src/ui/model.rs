@@ -226,6 +226,8 @@ pub trait Custom {
         true
     }
     fn tick(&mut self, _app: &mut Flare) {}
+    /// Called each frame with the search bar dropdown's current value.
+    fn accessory(&mut self, _app: &mut Flare, _value: &str) {}
     fn as_any(&mut self) -> &mut dyn std::any::Any;
 }
 
