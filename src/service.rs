@@ -1,0 +1,582 @@
+//! A dedicated Win32 thread with its own message loop: low-level keyboard/mouse hooks (Win key, Win+V,
+//! Win+H, hold Ctrl+Win, snippet expansion), the clipboard listener, global hotkeys and the tray icon.
+//!
+//! It never waits on the UI thread, so a busy UI can't make Windows drop the hooks (the old "stuck" bug).
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Mutex, OnceLock, RwLock};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::DataExchange::AddClipboardFormatListener;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::PCWSTR;
+
+use crate::win::{self, VK_DUMMY, wide};
+
+#[derive(Debug, Clone)]
+pub enum Event {
+    WinTap,
+    WinV,
+    WinH,
+    HoldStart,
+    HoldEnd,
+    HoldCancel,
+    Esc,
+    Clipboard,
+    Hotkey(i32),
+    Tray(&'static str),
+    NotifyClick,
+    Expand { id: String, len: usize },
+    HotkeysFailed(Vec<String>),
+    Wake,
+}
+
+pub enum Cmd {
+    Hotkeys(Vec<(i32, u32, u32, String)>),
+    Notify { title: String, body: String },
+    Tooltip(String),
+    Run(Box<dyn FnOnce() + Send>),
+}
+
+/// Switches the hooks read on every key press.
+pub struct Config {
+    pub win_key: AtomicBool,
+    pub win_v: AtomicBool,
+    pub win_h: AtomicBool,
+    pub hold: AtomicBool,
+    pub esc: AtomicBool,
+    pub snippets: AtomicBool,
+    pub paused: AtomicBool,
+}
+pub static CFG: Config = Config {
+    win_key: AtomicBool::new(true),
+    win_v: AtomicBool::new(true),
+    win_h: AtomicBool::new(true),
+    hold: AtomicBool::new(true),
+    esc: AtomicBool::new(false),
+    snippets: AtomicBool::new(true),
+    paused: AtomicBool::new(false),
+};
+/// (keyword, snippet id)
+pub static SNIPPET_KEYS: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
+
+static TX: OnceLock<Sender<Event>> = OnceLock::new();
+static WAKER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+static THREAD: AtomicU32 = AtomicU32::new(0);
+static CMDS: Mutex<Vec<Cmd>> = Mutex::new(Vec::new());
+
+const WM_CMD: u32 = WM_APP + 2;
+const WM_TRAY: u32 = WM_APP + 1;
+const WM_DEFER: u32 = WM_APP + 3;
+const TAP_MS: u32 = 450; // released sooner = tap (Flare); held longer = Start menu
+
+pub fn set_waker(f: impl Fn() + Send + Sync + 'static) {
+    let _ = WAKER.set(Box::new(f));
+}
+/// Test-mode log (FLARE_TEST_INPUT=1) in %TEMP%\flare-test.log. Never on for normal use.
+pub fn test_log(line: &str) {
+    if std::env::var("FLARE_TEST_INPUT").is_ok_and(|v| v == "1") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("flare-test.log")) {
+            let _ = writeln!(f, "{} {line}", crate::store::now_ms());
+        }
+    }
+}
+
+fn emit(e: Event) {
+    test_log(&format!("emit {}", match &e {
+        Event::WinTap => "WinTap",
+        Event::WinV => "WinV",
+        Event::WinH => "WinH",
+        Event::HoldStart => "HoldStart",
+        Event::HoldEnd => "HoldEnd",
+        Event::HoldCancel => "HoldCancel",
+        Event::Esc => "Esc",
+        _ => "other",
+    }));
+    if let Some(tx) = TX.get() {
+        let _ = tx.send(e);
+    }
+    if let Some(w) = WAKER.get() {
+        w();
+    }
+}
+pub fn send(cmd: Cmd) {
+    CMDS.lock().unwrap().push(cmd);
+    let t = THREAD.load(Relaxed);
+    if t != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(t, WM_CMD, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+/// Run a closure on the service thread (outside any hook callback).
+pub fn run(f: impl FnOnce() + Send + 'static) {
+    send(Cmd::Run(Box::new(f)));
+}
+
+pub fn start() -> Receiver<Event> {
+    let (tx, rx) = channel();
+    let _ = TX.set(tx);
+    std::thread::Builder::new()
+        .name("flare-service".into())
+        .spawn(|| unsafe { thread_main() })
+        .expect("service thread");
+    rx
+}
+
+// ------------------------------------------------------------------ hook state (service thread only)
+#[derive(Default)]
+struct Keys {
+    win_down: bool,
+    win_at: u32,
+    combo: bool,
+    ctrl_down: bool,
+    holding: bool,
+    swallowed: Vec<u32>,
+    buffer: String,
+}
+enum Deferred {
+    Tap(u16),
+    CtrlEsc,
+}
+thread_local! {
+    static KEYS: RefCell<Keys> = RefCell::new(Keys::default());
+    static DEFERRED: RefCell<Vec<Deferred>> = const { RefCell::new(Vec::new()) };
+    static HOOKS: RefCell<(HHOOK, HHOOK)> = RefCell::new((HHOOK::default(), HHOOK::default()));
+    static TRAY_HWND: RefCell<isize> = const { RefCell::new(0) };
+    static TIP: RefCell<String> = RefCell::new("Flare".into());
+}
+
+fn defer(d: Deferred) {
+    DEFERRED.with(|q| q.borrow_mut().push(d));
+    unsafe {
+        let _ = PostThreadMessageW(GetCurrentThreadId(), WM_DEFER, WPARAM(0), LPARAM(0));
+    }
+}
+
+const fn is_win(vk: u32) -> bool {
+    vk == 0x5B || vk == 0x5C
+}
+const fn is_ctrl(vk: u32) -> bool {
+    vk == 0x11 || vk == 0xA2 || vk == 0xA3
+}
+const fn is_modifier(vk: u32) -> bool {
+    matches!(vk, 0x10 | 0x11 | 0x12 | 0x14 | 0x5B | 0x5C | 0xA0..=0xA5)
+}
+fn wants_win() -> bool {
+    CFG.win_key.load(Relaxed) || CFG.win_v.load(Relaxed) || CFG.win_h.load(Relaxed) || CFG.hold.load(Relaxed)
+}
+
+/// Returns true to swallow the key.
+fn on_key(vk: u32, down: bool, time: u32, injected: bool) -> bool {
+    if injected || CFG.paused.load(Relaxed) {
+        return false;
+    }
+    KEYS.with(|k| {
+        let k = &mut *k.borrow_mut();
+        let hold_on = CFG.hold.load(Relaxed);
+        if is_win(vk) {
+            if down {
+                if !k.win_down {
+                    k.win_down = true;
+                    k.win_at = time;
+                    // Ctrl already held when Win goes down = Ctrl+Win, never a tap.
+                    k.combo = k.ctrl_down;
+                    // Windows only opens Start for Win pressed and released alone: an unassigned key in
+                    // between keeps it closed. We open Start ourselves on a long hold.
+                    if wants_win() {
+                        defer(Deferred::Tap(VK_DUMMY));
+                    }
+                }
+            } else if k.win_down {
+                k.win_down = false;
+                let alone = !k.combo;
+                let held = time.wrapping_sub(k.win_at);
+                if CFG.win_key.load(Relaxed) && alone {
+                    if held < TAP_MS {
+                        emit(Event::WinTap);
+                    } else {
+                        defer(Deferred::CtrlEsc); // toggles the real Start menu
+                    }
+                }
+            }
+            check_hold(k, hold_on);
+            return false;
+        }
+        if is_ctrl(vk) {
+            k.ctrl_down = down;
+            if down && k.win_down {
+                k.combo = true;
+            }
+            check_hold(k, hold_on);
+            return false;
+        }
+        if down && k.holding {
+            k.holding = false;
+            emit(Event::HoldCancel);
+        }
+        if vk == 0x1B && CFG.esc.load(Relaxed) {
+            if down {
+                emit(Event::Esc);
+            }
+            return true;
+        }
+        if down && k.win_down && !is_modifier(vk) {
+            k.combo = true;
+            let hit = (vk == 0x56 && CFG.win_v.load(Relaxed)) || (vk == 0x48 && CFG.win_h.load(Relaxed));
+            if hit && !k.ctrl_down {
+                k.swallowed.push(vk);
+                emit(if vk == 0x56 { Event::WinV } else { Event::WinH });
+                return true;
+            }
+        }
+        if !down {
+            if let Some(i) = k.swallowed.iter().position(|x| *x == vk) {
+                k.swallowed.remove(i);
+                return true;
+            }
+            return false;
+        }
+        snippet_key(k, vk);
+        false
+    })
+}
+
+fn check_hold(k: &mut Keys, on: bool) {
+    if !on {
+        k.holding = false;
+        return;
+    }
+    if !k.holding && k.ctrl_down && k.win_down {
+        k.holding = true;
+        emit(Event::HoldStart);
+    } else if k.holding && !(k.ctrl_down && k.win_down) {
+        k.holding = false;
+        emit(Event::HoldEnd);
+    }
+}
+
+fn snippet_key(k: &mut Keys, vk: u32) {
+    if !CFG.snippets.load(Relaxed) || is_modifier(vk) {
+        return;
+    }
+    if win::is_down(0x11) || win::is_down(0x12) || k.win_down {
+        k.buffer.clear();
+        return;
+    }
+    if vk == 0x08 {
+        k.buffer.pop();
+        return;
+    }
+    let Some(ch) = key_char(vk) else {
+        k.buffer.clear();
+        return;
+    };
+    k.buffer.push(ch);
+    if k.buffer.chars().count() > 64 {
+        let skip = k.buffer.chars().count() - 64;
+        k.buffer = k.buffer.chars().skip(skip).collect();
+    }
+    let keys = SNIPPET_KEYS.read().unwrap();
+    for (kw, id) in keys.iter() {
+        if kw.chars().count() >= 2 && k.buffer.ends_with(kw.as_str()) {
+            k.buffer.clear();
+            emit(Event::Expand { id: id.clone(), len: kw.chars().count() });
+            break;
+        }
+    }
+}
+
+/// The character a key produces in the foreground app's keyboard layout (without disturbing dead keys).
+fn key_char(vk: u32) -> Option<char> {
+    unsafe {
+        let mut state = [0u8; 256];
+        for v in [0x10usize, 0xA0, 0xA1] {
+            if win::is_down(v as u16) {
+                state[v] = 0x80;
+                state[0x10] = 0x80;
+            }
+        }
+        if GetKeyState(0x14) & 1 != 0 {
+            state[0x14] = 1;
+        }
+        let fg = GetForegroundWindow();
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(fg, None));
+        let mut buf = [0u16; 8];
+        let n = ToUnicodeEx(vk, 0, &state, &mut buf, 0x4, Some(layout));
+        if n == 1 {
+            let c = char::from_u32(buf[0] as u32)?;
+            if !c.is_control() {
+                return Some(c);
+            }
+        }
+        None
+    }
+}
+
+unsafe extern "system" fn kb_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let e = unsafe { &*(l.0 as *const KBDLLHOOKSTRUCT) };
+        let down = w.0 as u32 == WM_KEYDOWN || w.0 as u32 == WM_SYSKEYDOWN;
+        // FLARE_TEST_INPUT=1 lets automated tests drive the hook with simulated keys (only our own are skipped).
+        static TEST_INPUT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let test = *TEST_INPUT.get_or_init(|| std::env::var("FLARE_TEST_INPUT").is_ok_and(|v| v == "1"));
+        let injected = (!test && (e.flags.0 & LLKHF_INJECTED.0) != 0) || e.dwExtraInfo == win::FLARE_TAG;
+        let swallow = on_key(e.vkCode, down, e.time, injected);
+        // Only Win/Ctrl/Esc/dummy keys are logged, never what you type.
+        if test && matches!(e.vkCode, 0x5B | 0x5C | 0x11 | 0xA2 | 0xA3 | 0xE8 | 0x1B) {
+            test_log(&format!("key vk={:#x} down={down} t={} ours={} swallow={swallow}", e.vkCode, e.time, e.dwExtraInfo == win::FLARE_TAG));
+        }
+        if swallow {
+            return LRESULT(1);
+        }
+    }
+    unsafe { CallNextHookEx(None, code, w, l) }
+}
+
+unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let m = w.0 as u32;
+        if matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
+            KEYS.with(|k| {
+                if let Ok(mut k) = k.try_borrow_mut() {
+                    if k.win_down {
+                        k.combo = true;
+                    }
+                    k.buffer.clear();
+                }
+            });
+        }
+    }
+    unsafe { CallNextHookEx(None, code, w, l) }
+}
+
+unsafe fn install_hooks() {
+    unsafe {
+        HOOKS.with(|h| {
+            let mut h = h.borrow_mut();
+            if !h.0.is_invalid() {
+                let _ = UnhookWindowsHookEx(h.0);
+            }
+            if !h.1.is_invalid() {
+                let _ = UnhookWindowsHookEx(h.1);
+            }
+            let inst = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+            h.0 = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_proc), inst, 0).unwrap_or_default();
+            h.1 = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), inst, 0).unwrap_or_default();
+            test_log(&format!("hooks installed kb={} mouse={}", !h.0.is_invalid(), !h.1.is_invalid()));
+        });
+    }
+}
+
+// ------------------------------------------------------------------ window, tray, hotkeys
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+static ICON: OnceLock<isize> = OnceLock::new();
+
+fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    let mut d = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, ..Default::default() };
+    d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    d.uCallbackMessage = WM_TRAY;
+    d.hIcon = HICON(*ICON.get().unwrap_or(&0) as _);
+    TIP.with(|t| {
+        let w: Vec<u16> = t.borrow().encode_utf16().take(127).collect();
+        d.szTip[..w.len()].copy_from_slice(&w);
+    });
+    d
+}
+unsafe fn add_tray(hwnd: HWND) {
+    let d = tray_data(hwnd);
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_ADD, &d);
+    }
+}
+
+unsafe fn tray_menu(hwnd: HWND) {
+    const ITEMS: [(u32, &str, &str); 7] = [
+        (1, "Open Flare", "open"),
+        (2, "AI Chat", "ai-chat"),
+        (3, "Clipboard History", "clipboard-history"),
+        (4, "Floating Notes", "floating-notes"),
+        (0, "", ""),
+        (5, "Settings", "settings"),
+        (6, "Quit Flare", "quit"),
+    ];
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        for (id, label, _) in ITEMS {
+            if id == 0 {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            } else {
+                let w = wide(label);
+                let _ = AppendMenuW(menu, MF_STRING, id as usize, PCWSTR(w.as_ptr()));
+            }
+        }
+        let (x, y) = win::cursor();
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, x, y, None, hwnd, None).0 as u32;
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+        if let Some((_, _, name)) = ITEMS.iter().find(|i| i.0 == cmd && cmd != 0) {
+            emit(Event::Tray(name));
+        }
+    }
+}
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_CLIPBOARDUPDATE => {
+                emit(Event::Clipboard);
+                LRESULT(0)
+            }
+            WM_HOTKEY => {
+                emit(Event::Hotkey(w.0 as i32));
+                LRESULT(0)
+            }
+            // A second copy of Flare was started: it asks this one to open and exits.
+            m if m == WM_APP + 5 => {
+                emit(Event::Tray("open"));
+                LRESULT(0)
+            }
+            WM_TRAY => {
+                match (l.0 as u32) & 0xFFFF {
+                    WM_LBUTTONUP => emit(Event::Tray("open")),
+                    WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(hwnd),
+                    0x405 => emit(Event::NotifyClick), // NIN_BALLOONUSERCLICK
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_TIMER => {
+                // Re-install the hooks now and then (when no key is held) in case Windows dropped them.
+                let idle = KEYS.with(|k| k.try_borrow().map(|k| !k.win_down && !k.ctrl_down && !k.holding).unwrap_or(false));
+                if idle {
+                    install_hooks();
+                }
+                LRESULT(0)
+            }
+            m if m == TASKBAR_CREATED.load(Relaxed) && m != 0 => {
+                add_tray(hwnd);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, w, l),
+        }
+    }
+}
+
+unsafe fn handle_cmds(hwnd: HWND, registered: &mut Vec<i32>) {
+    let cmds: Vec<Cmd> = std::mem::take(&mut *CMDS.lock().unwrap());
+    for c in cmds {
+        match c {
+            Cmd::Hotkeys(list) => unsafe {
+                for id in registered.drain(..) {
+                    let _ = UnregisterHotKey(Some(hwnd), id);
+                }
+                let mut failed = vec![];
+                for (id, mods, vk, label) in list {
+                    if RegisterHotKey(Some(hwnd), id, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, vk).is_ok() {
+                        registered.push(id);
+                    } else {
+                        failed.push(label);
+                    }
+                }
+                emit(Event::HotkeysFailed(failed));
+            },
+            Cmd::Notify { title, body } => unsafe {
+                let mut d = tray_data(hwnd);
+                d.uFlags = NIF_INFO;
+                let t: Vec<u16> = title.encode_utf16().take(63).collect();
+                let b: Vec<u16> = body.encode_utf16().take(255).collect();
+                d.szInfoTitle[..t.len()].copy_from_slice(&t);
+                d.szInfo[..b.len()].copy_from_slice(&b);
+                d.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+            },
+            Cmd::Tooltip(t) => unsafe {
+                TIP.with(|x| *x.borrow_mut() = t);
+                let d = tray_data(hwnd);
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+            },
+            Cmd::Run(f) => f(),
+        }
+    }
+}
+
+unsafe fn thread_main() {
+    unsafe {
+        THREAD.store(GetCurrentThreadId(), Relaxed);
+        let inst = GetModuleHandleW(None).unwrap_or_default();
+        let class = wide("FlareService");
+        let wc = WNDCLASSW { lpfnWndProc: Some(wnd_proc), hInstance: HINSTANCE(inst.0), lpszClassName: PCWSTR(class.as_ptr()), ..Default::default() };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, PCWSTR(class.as_ptr()), PCWSTR(class.as_ptr()), WS_POPUP, 0, 0, 0, 0, None, None, Some(HINSTANCE(inst.0)), None).unwrap_or_default();
+        TRAY_HWND.with(|t| *t.borrow_mut() = hwnd.0 as isize);
+        let tb = wide("TaskbarCreated");
+        TASKBAR_CREATED.store(RegisterWindowMessageW(PCWSTR(tb.as_ptr())), Relaxed);
+        let _ = ICON.set(crate::brand::hicon(32));
+        add_tray(hwnd);
+        let _ = AddClipboardFormatListener(hwnd);
+        install_hooks();
+        SetTimer(Some(hwnd), 1, 5 * 60 * 1000, None);
+        let mut registered = vec![];
+        handle_cmds(hwnd, &mut registered);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            match msg.message {
+                WM_CMD if msg.hwnd.is_invalid() => handle_cmds(hwnd, &mut registered),
+                WM_DEFER if msg.hwnd.is_invalid() => {
+                    let list = DEFERRED.with(|q| std::mem::take(&mut *q.borrow_mut()));
+                    for d in list {
+                        match d {
+                            Deferred::Tap(vk) => win::tap(vk),
+                            Deferred::CtrlEsc => win::combo(&[0x11], 0x1B),
+                        }
+                    }
+                }
+                _ => {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+        let d = tray_data(hwnd);
+        let _ = Shell_NotifyIconW(NIM_DELETE, &d);
+    }
+}
+
+/// Remove the tray icon before the process exits.
+pub fn shutdown() {
+    let h = TRAY_HWND.with(|t| *t.borrow());
+    let _ = h;
+    run(|| unsafe {
+        let h = TRAY_HWND.with(|t| *t.borrow());
+        let d = tray_data(HWND(h as _));
+        let _ = Shell_NotifyIconW(NIM_DELETE, &d);
+        PostQuitMessage(0);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(60));
+}
+
+pub fn rgba_icon(rgba: &[u8], size: u32) -> isize {
+    unsafe {
+        // BGRA, premultiplied not required for icons.
+        let mut bgra = rgba.to_vec();
+        for p in bgra.chunks_exact_mut(4) {
+            p.swap(0, 2);
+        }
+        let color = CreateBitmap(size as i32, size as i32, 1, 32, Some(bgra.as_ptr() as _));
+        let mask = CreateBitmap(size as i32, size as i32, 1, 1, None);
+        let info = ICONINFO { fIcon: TRUE, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+        let icon = CreateIconIndirect(&info).map(|i| i.0 as isize).unwrap_or(0);
+        let _ = DeleteObject(color.into());
+        let _ = DeleteObject(mask.into());
+        icon
+    }
+}
