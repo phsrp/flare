@@ -48,6 +48,24 @@ pub fn run(args: &[String]) {
             Err(e) => println!("whisper ERROR: {e}"),
         }
     }
+    if args.iter().any(|a| a == "--mcp-chat") {
+        for model in ["claude-sonnet-5-5", "claude-opus-5-5"] {
+            let req = ai::Req {
+                model: model.into(),
+                system: String::new(),
+                messages: vec![ai::Message { role: "user".into(), content: "@files Which directories are you allowed to access? Use your tool, then answer in one line.".into(), ..Default::default() }],
+                effort: "low".into(),
+                web_search: false,
+                mcp: true,
+            };
+            let t = std::time::Instant::now();
+            match ai::complete(&keys, &req) {
+                Ok(r) => println!("[{model} +mcp] ok in {:.1}s: {}", t.elapsed().as_secs_f32(), r.trim().replace('\n', " ⏎ ").chars().take(400).collect::<String>()),
+                Err(e) => println!("[{model} +mcp] ERROR: {e}"),
+            }
+        }
+        mcp::shutdown_all();
+    }
     if only("--only-mcp") {
         let _ = mcp::configure(&keys.mcp);
         for (name, r) in mcp::test() {
