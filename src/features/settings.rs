@@ -334,20 +334,14 @@ fn with_settings(app: &mut Flare, f: impl FnOnce(&mut SettingsView, &mut Flare))
 impl SettingsView {
     fn general(&mut self, app: &mut Flare, ui: &mut Ui, th: &crate::ui::theme::Theme) {
         let s = app.s.clone();
-        let info = if s.win_key_opens { "Off while the Windows key opens Flare. Untick “Windows Key” below to use this instead." } else { "Global shortcut that opens Flare from anywhere." };
-        row(ui, th, "Flare Hotkey", info, |ui| {
-            if let Some(acc) = hotkey(ui, th, "__flare", &s.hotkey, &mut self.recording, 200.0, !s.win_key_opens) {
+        row(ui, th, "Flare Hotkey", "Global shortcut that opens Flare from anywhere.", |ui| {
+            if let Some(acc) = hotkey(ui, th, "__flare", &s.hotkey, &mut self.recording, 200.0, true) {
                 if acc.is_empty() {
                     app.fail("The Flare hotkey can't be empty");
                 } else {
                     app.set(|s| s.hotkey = acc.clone());
                     app.ok(format!("Hotkey set to {}", crate::hotkey::pretty(&acc)));
                 }
-            }
-        });
-        row(ui, th, "Windows Key", "Hold it to open the real Start menu. Win + other keys (Win+E, Win+L, Win+Tab…) keep working.", |ui| {
-            if let Some(v) = check(ui, s.win_key_opens, "Tap the Windows key to open Flare") {
-                app.set(|s| s.win_key_opens = v);
             }
         });
         row(ui, th, "Win + V", "", |ui| {
@@ -877,7 +871,7 @@ pub fn welcome_view() -> View {
 
 A free, open launcher for Windows inspired by Raycast, written in native Rust, with **Claude** and **Gemini** built in.
 
-**Open Flare anytime:** tap the **Windows key** (hold it for the real Start menu).
+**Open Flare anytime:** press **Alt+Space** (change it in Settings).
 
 Then just start typing: apps, commands, math, a URL, or a question for AI (press **Tab** to ask).
 
@@ -903,7 +897,7 @@ const TOUR: [(&str, &[TourItem]); 5] = [
     (
         "Basics",
         &[
-            ("Root Search", "Search", Tint::Red, None, "Tap **Win** (or press **Alt+Space** if you turn the Windows key off in Settings). Type a few letters of any app or command: fuzzy matching means `vsc` finds *Visual Studio Code*. Results you use often float to the top.\n\n- **↑ ↓** move, **Enter** opens\n- **Esc** goes back / closes\n- Paste a URL like `github.com` and press Enter to open it"),
+            ("Root Search", "Search", Tint::Red, None, "Press **Alt+Space** (or the hotkey you set in Settings). Type a few letters of any app or command: fuzzy matching means `vsc` finds *Visual Studio Code*. Results you use often float to the top.\n\n- **↑ ↓** move, **Enter** opens\n- **Esc** goes back / closes\n- Paste a URL like `github.com` and press Enter to open it"),
             ("Action Panel", "Command", Tint::Red, None, "Press **Ctrl+K** on any item to see everything you can do with it: copy, paste, pin, delete, edit, show in Explorer…\n\nMost actions have their own shortcut shown on the right, e.g. **Ctrl+Enter** is always the second action."),
             ("Favorites, Aliases & Hotkeys", "Star", Tint::Yellow, None, "On any root item press **Ctrl+K** and choose **Add to Favorites**, **Set Alias** (e.g. `cb` for Clipboard History) or **Set Hotkey** to run it from anywhere.\n\nManage them all in **Settings → Extensions**."),
             ("Calculator", "Calculator", Tint::Orange, None, "Type math straight into root search:\n\n- `2^10 / 4`, `sqrt(144) + 5%`, `15% of 80`\n- Units: `5 km to miles`, `72 F to C`, `3 cups to ml`\n- Currency (live rates): `100 USD to EUR`\n\nEnter copies the answer."),

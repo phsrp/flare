@@ -25,7 +25,7 @@ A fast, Raycast-style launcher for Windows with Claude and Gemini built in, writ
 
 ## What's inside
 
-- **Tap the Windows key to open Flare.** Hold it for the real Start menu. Win+E, Win+L, Win+Tab and the rest keep working.
+- **Press Alt+Space to open Flare** from anywhere, or pick your own hotkey in Settings.
 - **Search everything:** apps, commands, files, a URL, or math. Fuzzy matching means `vsc` finds *Visual Studio Code*, and things you use often rise to the top.
 - **AI with your own keys:** Quick AI (type a question, press Tab), AI Chat with saved history, image and text attachments, and web search. Works with Claude and Gemini; there's no subscription and nothing goes through a middleman.
 - **AI Commands:** select text in any app and fix its grammar, rewrite it, summarize it, explain code, translate it, and more. Make your own with `{selection}` in the prompt.
@@ -57,7 +57,7 @@ A fast, Raycast-style launcher for Windows with Claude and Gemini built in, writ
 2. Under **Assets**, download `flare.exe`. It's the whole app: nothing to install.
 3. Put it somewhere it can stay, such as `C:\Users\<you>\Apps\Flare\`, and run it.
 4. **If Windows says "Windows protected your PC":** the app is not code-signed yet, so Windows is careful with it. Click **More info**, then **Run anyway**.
-5. Tap the **Windows key**. A welcome page shows you around; press **Enter** to add your AI keys.
+5. Press **Alt+Space**. A welcome page shows you around; press **Enter** to add your AI keys.
 
 To start Flare when you sign in, turn on **Settings → General → Startup**.
 
@@ -104,8 +104,7 @@ Every version is three numbers separated by dots, for example **2.0.0**:
 
 | Key | What it does |
 | --- | --- |
-| Tap Win | Open or close Flare |
-| Hold Win | The real Start menu |
+| Alt+Space | Open or close Flare (change it in Settings) |
 | Win+V | Clipboard History |
 | Hold Ctrl+Win, or Win+H | Dictation |
 | Tab (in root search) | Ask AI about what you typed |

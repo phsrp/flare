@@ -83,9 +83,15 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
 
 /// Where a .lnk points.
 pub fn shortcut_target(lnk: &str) -> Option<String> {
+    shortcut_info(lnk).map(|(t, _)| t)
+}
+
+/// Where a .lnk points, and the icon file it sets (empty when it uses its target's icon).
+fn shortcut_info(lnk: &str) -> Option<(String, String)> {
     use windows::Win32::System::Com::*;
     use windows::Win32::UI::Shell::*;
     use windows::core::{HSTRING, Interface};
+    let text = |buf: &[u16]| String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(buf.len())]);
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -93,9 +99,14 @@ pub fn shortcut_target(lnk: &str) -> Option<String> {
         pf.Load(&HSTRING::from(lnk), STGM_READ).ok()?;
         let mut buf = [0u16; 1024];
         link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
-        let n = buf.iter().position(|c| *c == 0).unwrap_or(0);
-        let s = String::from_utf16_lossy(&buf[..n]);
-        if s.is_empty() { None } else { Some(s) }
+        let target = text(&buf);
+        if target.is_empty() {
+            return None;
+        }
+        let mut ibuf = [0u16; 1024];
+        let mut index = 0;
+        let icon = if link.GetIconLocation(&mut ibuf, &mut index).is_ok() { text(&ibuf) } else { String::new() };
+        Some((target, icon))
     }
 }
 
@@ -127,12 +138,19 @@ fn index() -> Vec<App> {
                 }
             }
             if lower_ext == "lnk" {
-                if let Some(t) = shortcut_target(&fs) {
+                if let Some((t, ico)) = shortcut_info(&fs) {
                     let tl = t.to_lowercase();
                     if [".chm", ".txt", ".html", ".htm", ".pdf", ".url"].iter().any(|e| tl.ends_with(e)) {
                         continue;
                     }
-                    if tl.ends_with(".exe") && Path::new(&t).exists() {
+                    // Shortcuts with their own icon (Chrome and Edge web apps all point at
+                    // chrome_proxy.exe / msedge_proxy.exe) show that icon, not the program's.
+                    let own_icon = !ico.is_empty() && !ico.eq_ignore_ascii_case(&t);
+                    if own_icon && ico.to_lowercase().ends_with(".ico") && Path::new(&ico).exists() {
+                        icon = ico;
+                    } else if own_icon {
+                        icon = fs.clone(); // Windows reads the icon (and its index) from the shortcut
+                    } else if tl.ends_with(".exe") && Path::new(&t).exists() {
                         icon = t.clone();
                     }
                     target = t;

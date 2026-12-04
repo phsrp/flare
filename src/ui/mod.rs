@@ -224,13 +224,12 @@ impl Flare {
     pub fn apply_settings_effects(&mut self, first: bool) {
         use std::sync::atomic::Ordering::Relaxed;
         let s = self.s.clone();
-        service::CFG.win_key.store(s.win_key_opens, Relaxed);
         service::CFG.win_v.store(s.win_v_clipboard, Relaxed);
         service::CFG.win_h.store(s.win_h_dictation, Relaxed);
         service::CFG.hold.store(s.dictation_hold, Relaxed);
         service::CFG.snippets.store(s.snippet_expansion, Relaxed);
         self.register_hotkeys();
-        let tip = if s.win_key_opens { "Flare: tap Win".to_string() } else { format!("Flare: {}", crate::hotkey::pretty(&s.hotkey)) };
+        let tip = format!("Flare: {}", crate::hotkey::pretty(&s.hotkey));
         service::send(service::Cmd::Tooltip(tip));
         if !first {
             self.retheme();
@@ -242,11 +241,8 @@ impl Flare {
         // id 1 = open Flare; 100 + i = hotkey_ids[i]
         let mut list = vec![];
         self.hotkey_ids.clear();
-        // While the Windows key opens Flare, Alt+Space is left free for other apps.
-        if !self.s.win_key_opens {
-            if let Some((m, vk)) = crate::hotkey::parse(&self.s.hotkey) {
-                list.push((1, m, vk, self.s.hotkey.clone()));
-            }
+        if let Some((m, vk)) = crate::hotkey::parse(&self.s.hotkey) {
+            list.push((1, m, vk, self.s.hotkey.clone()));
         }
         for (id, acc) in self.s.hotkeys.clone() {
             if acc.is_empty() {
@@ -302,6 +298,7 @@ impl Flare {
         let size = self.window_size() * scale;
         let wx = work.x + ((work.w as f32 - size.x) / 2.0) as i32;
         let wy = work.y + (work.h as f32 * 0.22) as i32;
+        win::frame_shadow(self.hwnd, self.s.glass);
         win::set_pos(self.hwnd, wx, wy, size.x as i32, size.y as i32, true);
         win::set_click_through(self.hwnd, false);
         service::LAUNCHER_SHOWN.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -393,7 +390,7 @@ impl Flare {
                 self.ctx.request_repaint();
             }
         }
-        // Clicking another app hides Flare. Opened from the Win key, Windows sometimes hands focus back
+        // Clicking another app hides Flare. Right after opening, Windows sometimes hands focus back
         // to the previous app a moment later; that isn't you clicking away, so take focus back.
         if self.vis.shown && self.vis.fade.is_none() && !self.vis.pinned && self.modal.is_none() {
             let fg = win::foreground();
@@ -543,7 +540,6 @@ impl Flare {
     fn process_events(&mut self) {
         while let Ok(e) = self.rx.try_recv() {
             match e {
-                Event::WinTap => self.toggle(),
                 Event::Hotkey(id) => {
                     if id == 1 {
                         self.toggle();

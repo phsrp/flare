@@ -20,7 +20,6 @@ use crate::win::{self, VK_DUMMY, wide};
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    WinTap,
     WinV,
     WinH,
     HoldStart,
@@ -45,7 +44,6 @@ pub enum Cmd {
 
 /// Switches the hooks read on every key press.
 pub struct Config {
-    pub win_key: AtomicBool,
     pub win_v: AtomicBool,
     pub win_h: AtomicBool,
     pub hold: AtomicBool,
@@ -54,7 +52,6 @@ pub struct Config {
     pub paused: AtomicBool,
 }
 pub static CFG: Config = Config {
-    win_key: AtomicBool::new(true),
     win_v: AtomicBool::new(true),
     win_h: AtomicBool::new(true),
     hold: AtomicBool::new(true),
@@ -73,7 +70,6 @@ static CMDS: Mutex<Vec<Cmd>> = Mutex::new(Vec::new());
 const WM_CMD: u32 = WM_APP + 2;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_DEFER: u32 = WM_APP + 3;
-const TAP_MS: u32 = 450; // released sooner = tap (Flare); held longer = Start menu
 
 static WAKE_TX: OnceLock<std::sync::mpsc::SyncSender<()>> = OnceLock::new();
 
@@ -97,8 +93,12 @@ fn wake() {
     }
 }
 /// Test-mode log (FLARE_TEST_INPUT=1) in %TEMP%\flare-test.log. Never on for normal use.
+/// FLARE_TEST_INPUT=1 (automated tests) or FLARE_KEY_LOG=1 (diagnosing the Win key on a real PC) log to
+/// %TEMP%lare-test.log. Only Win, Ctrl, Esc and Flare's own keys are logged, never what you type.
 pub fn test_log(line: &str) {
-    if std::env::var("FLARE_TEST_INPUT").is_ok_and(|v| v == "1") {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| ["FLARE_TEST_INPUT", "FLARE_KEY_LOG"].iter().any(|k| std::env::var(k).is_ok_and(|v| v == "1")));
+    if on {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("flare-test.log")) {
             let _ = writeln!(f, "{} {line}", crate::store::now_ms());
@@ -108,7 +108,6 @@ pub fn test_log(line: &str) {
 
 fn emit(e: Event) {
     test_log(&format!("emit {}", match &e {
-        Event::WinTap => "WinTap",
         Event::WinV => "WinV",
         Event::WinH => "WinH",
         Event::HoldStart => "HoldStart",
@@ -150,7 +149,6 @@ pub fn start() -> Receiver<Event> {
 #[derive(Default)]
 struct Keys {
     win_down: bool,
-    win_at: u32,
     combo: bool,
     ctrl_down: bool,
     holding: bool,
@@ -158,8 +156,7 @@ struct Keys {
     buffer: String,
 }
 enum Deferred {
-    Tap(u16),
-    CtrlEsc,
+    MaskWinUp(u16),
 }
 thread_local! {
     static KEYS: RefCell<Keys> = RefCell::new(Keys::default());
@@ -186,7 +183,7 @@ const fn is_modifier(vk: u32) -> bool {
     matches!(vk, 0x10 | 0x11 | 0x12 | 0x14 | 0x5B | 0x5C | 0xA0..=0xA5)
 }
 fn wants_win() -> bool {
-    CFG.win_key.load(Relaxed) || CFG.win_v.load(Relaxed) || CFG.win_h.load(Relaxed) || CFG.hold.load(Relaxed)
+    CFG.win_v.load(Relaxed) || CFG.win_h.load(Relaxed) || CFG.hold.load(Relaxed)
 }
 
 /// Returns true to swallow the key.
@@ -201,26 +198,19 @@ fn on_key(vk: u32, down: bool, time: u32, injected: bool) -> bool {
             if down {
                 if !k.win_down {
                     k.win_down = true;
-                    k.win_at = time;
                     HOOK_WIN_AT.store(time.max(1), Relaxed);
-                    // Ctrl already held when Win goes down = Ctrl+Win, never a tap.
+                    // Ctrl already held when Win goes down = Ctrl+Win.
                     k.combo = k.ctrl_down;
-                    // Windows only opens Start for Win pressed and released alone: an unassigned key in
-                    // between keeps it closed. We open Start ourselves on a long hold.
-                    if wants_win() {
-                        defer(Deferred::Tap(VK_DUMMY));
-                    }
                 }
             } else if k.win_down {
                 k.win_down = false;
-                let alone = !k.combo;
-                let held = time.wrapping_sub(k.win_at);
-                if CFG.win_key.load(Relaxed) && alone {
-                    if held < TAP_MS {
-                        emit(Event::WinTap);
-                    } else {
-                        defer(Deferred::CtrlEsc); // toggles the real Start menu
-                    }
+                // Windows opens or closes Start when Win is let go alone, so a plain press goes through
+                // untouched. Ctrl+Win (dictation) or Win+V/H we took must not reach Start: swallow this release
+                // and send it again behind an unassigned key.
+                if k.combo && wants_win() {
+                    defer(Deferred::MaskWinUp(vk as u16));
+                    check_hold(k, hold_on);
+                    return true;
                 }
             }
             check_hold(k, hold_on);
@@ -347,8 +337,15 @@ unsafe extern "system" fn kb_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let injected = (!test && (e.flags.0 & LLKHF_INJECTED.0) != 0) || e.dwExtraInfo == win::FLARE_TAG;
         let swallow = on_key(e.vkCode, down, e.time, injected);
         // Only Win/Ctrl/Esc/dummy keys are logged, never what you type.
-        if test && matches!(e.vkCode, 0x5B | 0x5C | 0x11 | 0xA2 | 0xA3 | 0xE8 | 0x1B) {
-            test_log(&format!("key vk={:#x} down={down} t={} ours={} swallow={swallow}", e.vkCode, e.time, e.dwExtraInfo == win::FLARE_TAG));
+        if matches!(e.vkCode, 0x5B | 0x5C | 0x11 | 0xA2 | 0xA3 | 0xE8 | 0x1B) {
+            test_log(&format!(
+                "key vk={:#x} down={down} t={} injected={} ours={} extra={:#x} swallow={swallow}",
+                e.vkCode,
+                e.time,
+                (e.flags.0 & LLKHF_INJECTED.0) != 0,
+                e.dwExtraInfo == win::FLARE_TAG,
+                e.dwExtraInfo
+            ));
         }
         if swallow {
             return LRESULT(1);
@@ -381,12 +378,13 @@ unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
 static HOOK_WIN_AT: AtomicU32 = AtomicU32::new(0);
 /// The launcher is on screen (set by the UI). Parked, it must never keep the focus.
 pub static LAUNCHER_SHOWN: AtomicBool = AtomicBool::new(false);
+/// The launcher must stay a plain popup (no hidden title bar) while Liquid Glass is off: see win::frame_shadow.
+pub static LAUNCHER_POPUP: AtomicBool = AtomicBool::new(false);
 const WM_HAND_OFF: u32 = WM_APP + 9;
 
 #[derive(Default)]
 struct WinFallback {
     down: bool,
-    at: u32,
     combo: bool,
     holding: bool,
 }
@@ -400,9 +398,15 @@ unsafe extern "system" fn window_keys(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
                 let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
                 let repeat = down && (l.0 >> 30) & 1 == 1;
-                if !repeat && !CFG.paused.load(Relaxed) {
+                if !CFG.paused.load(Relaxed) && !repeat {
                     window_key(w.0 as u32, down, GetMessageTime() as u32);
                 }
+            }
+            // The window library re-applies its (hidden) title-bar style now and then; while the launcher
+            // should be a plain popup, keep it one, or Windows draws a square shadow or a grey top line.
+            WM_STYLECHANGING if launcher == 1 && w.0 as i32 == GWL_STYLE.0 && LAUNCHER_POPUP.load(Relaxed) => {
+                let ss = &mut *(l.0 as *mut STYLESTRUCT);
+                ss.styleNew = (ss.styleNew | crate::win::POPUP_STYLE) & !crate::win::CAPTION_STYLE;
             }
             // Windows sometimes activates the parked (invisible) launcher when another window closes:
             // hand the focus to the app underneath so your typing doesn't vanish.
@@ -444,29 +448,25 @@ fn window_key(vk: u32, down: bool, time: u32) {
                 if f.down {
                     return;
                 }
-                // The hook already handled this press.
+                // The hook already handled this very press (same timestamp). A new press soon after one the
+                // hook saw is still new: skipping it would leave Start free to open.
                 let hook_at = HOOK_WIN_AT.load(Relaxed);
-                if hook_at != 0 && time.wrapping_sub(hook_at) < 250 {
+                if hook_at != 0 && time.wrapping_sub(hook_at) < 20 {
                     return;
                 }
                 f.down = true;
-                f.at = time;
                 f.combo = ctrl;
-                if wants_win() {
-                    win::tap(VK_DUMMY); // keeps Start closed
+                if ctrl && wants_win() {
+                    win::tap(VK_DUMMY); // Ctrl+Win must not open Start
                 }
             } else if f.down {
                 f.down = false;
-                if CFG.win_key.load(Relaxed) && !f.combo {
-                    if time.wrapping_sub(f.at) < TAP_MS {
-                        emit(Event::WinTap);
-                    } else {
-                        win::combo(&[0x11], 0x1B);
-                    }
-                }
             }
-        } else if is_ctrl(vk) && down && f.down {
+        } else if is_ctrl(vk) && down && f.down && !f.combo {
             f.combo = true;
+            if wants_win() {
+                win::tap(VK_DUMMY);
+            }
         } else if down && f.down && !is_modifier(vk) {
             f.combo = true;
             if f.holding {
@@ -674,8 +674,7 @@ unsafe fn thread_main() {
                     let list = DEFERRED.with(|q| std::mem::take(&mut *q.borrow_mut()));
                     for d in list {
                         match d {
-                            Deferred::Tap(vk) => win::tap(vk),
-                            Deferred::CtrlEsc => win::combo(&[0x11], 0x1B),
+                            Deferred::MaskWinUp(vk) => win::mask_win_up(vk),
                         }
                     }
                 }

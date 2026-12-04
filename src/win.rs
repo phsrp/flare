@@ -62,6 +62,10 @@ pub fn send(inputs: &[INPUT]) {
 pub fn tap(vk: u16) {
     send(&[key_input(vk, false), key_input(vk, true)]);
 }
+/// Let go of Win with an unassigned key in between, so Windows treats it as a combo and leaves Start alone.
+pub fn mask_win_up(win_vk: u16) {
+    send(&[key_input(VK_DUMMY, false), key_input(VK_DUMMY, true), key_input(win_vk, true)]);
+}
 pub fn key_down(vk: u16) {
     send(&[key_input(vk, false)]);
 }
@@ -346,11 +350,28 @@ pub fn border_color(h: isize, color: Option<Option<[u8; 3]>>) {
     };
     dwm_set(h, DWMWA_BORDER_COLOR, v);
 }
-/// How Windows renders the non-client frame. Glass windows use the window style. Solid windows keep
-/// it enabled: disabling it makes Windows 11 draw a grey 1-pixel line along the window's top edge.
+/// The launcher's frame. Glass windows keep winit's (hidden) title-bar style, so Windows draws its
+/// rounded shadow and acrylic. Solid windows draw their own rounded card and shadow inside a
+/// transparent margin, so they become a plain popup: with a title-bar style Windows draws either a
+/// square shadow around the whole window (frame rendering on) or a grey 1-pixel line along its top
+/// edge (frame rendering off). winit rewrites the style when eframe first shows the window, so this
+/// runs again on every show; it does nothing when the style is already right.
+pub const CAPTION_STYLE: u32 = 0x00C0_0000 | 0x0008_0000 | 0x0002_0000 | 0x0001_0000; // caption, sysmenu, min, max
+pub const POPUP_STYLE: u32 = 0x8000_0000;
 pub fn frame_shadow(h: isize, glass: bool) {
-    // DWMNCRP_USEWINDOWSTYLE = 0, DWMNCRP_ENABLED = 2
-    dwm_set(h, DWMWA_NCRENDERING_POLICY, if glass { 0 } else { 2 });
+    const CAPTION: u32 = CAPTION_STYLE;
+    const POPUP: u32 = POPUP_STYLE;
+    crate::service::LAUNCHER_POPUP.store(!glass, std::sync::atomic::Ordering::Relaxed);
+    // DWMNCRP_USEWINDOWSTYLE = 0, DWMNCRP_DISABLED = 1
+    dwm_set(h, DWMWA_NCRENDERING_POLICY, if glass { 0 } else { 1 });
+    unsafe {
+        let old = GetWindowLongPtrW(hwnd(h), GWL_STYLE) as u32;
+        let new = if glass { (old | 0x00C0_0000 | 0x0008_0000) & !POPUP } else { (old | POPUP) & !CAPTION };
+        if new != old {
+            SetWindowLongPtrW(hwnd(h), GWL_STYLE, new as isize);
+            let _ = SetWindowPos(hwnd(h), None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
 }
 /// No Windows square drop shadow around a small overlay window (HUD, dictation pill, notes).
 pub fn no_frame_shadow(h: isize) {

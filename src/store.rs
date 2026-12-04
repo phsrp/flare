@@ -56,7 +56,6 @@ pub const SECRET_KEYS: [&str; 3] = ["anthropicKey", "geminiKey", "mcpServers"];
 pub struct Settings {
     pub hotkey: String,
     pub glass: bool,
-    pub win_key_opens: bool,
     pub win_v_clipboard: bool,
     pub win_h_dictation: bool,
     pub dictation_hold: bool,
@@ -101,7 +100,6 @@ impl Default for Settings {
         Settings {
             hotkey: "Alt+Space".into(),
             glass: false,
-            win_key_opens: true,
             win_v_clipboard: true,
             win_h_dictation: true,
             dictation_hold: true,
@@ -149,6 +147,7 @@ impl Default for Settings {
 impl Settings {
     pub fn load() -> Settings {
         let mut s: Settings = load_or("settings", Settings::default);
+        s.extra.remove("winKeyOpens"); // the Win-key launcher was dropped in 2.0.1
         s.anthropic_key = crate::secret::reveal(&s.anthropic_key);
         s.gemini_key = crate::secret::reveal(&s.gemini_key);
         s.mcp_servers = crate::secret::reveal(&s.mcp_servers);
