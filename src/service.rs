@@ -194,6 +194,20 @@ fn on_key(vk: u32, down: bool, time: u32, injected: bool) -> bool {
     KEYS.with(|k| {
         let k = &mut *k.borrow_mut();
         let hold_on = CFG.hold.load(Relaxed);
+        // The hook can miss a release: Win+L or a UAC prompt switches desktops, and a release that goes to one
+        // of Flare's own windows can skip the hook. Trust the real key state, or a later H alone would count
+        // as Win+H (and C alone as Ctrl+Win). For the key in this event the state isn't updated yet, so skip it.
+        if !is_win(vk) && k.win_down && !win::is_down(0x5B) && !win::is_down(0x5C) {
+            test_log("win was stuck down: reset");
+            k.win_down = false;
+            k.combo = false;
+            check_hold(k, hold_on);
+        }
+        if !is_ctrl(vk) && k.ctrl_down && !win::is_down(0x11) {
+            test_log("ctrl was stuck down: reset");
+            k.ctrl_down = false;
+            check_hold(k, hold_on);
+        }
         if is_win(vk) {
             if down {
                 if !k.win_down {
@@ -402,6 +416,13 @@ unsafe extern "system" fn window_keys(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     window_key(w.0 as u32, down, GetMessageTime() as u32);
                 }
             }
+            // egui asks winit for a drop shadow on borderless windows, and winit gets one by keeping a 1-pixel
+            // strip of title bar along the top: Windows draws it as a grey line. Flare's overlays and the solid
+            // launcher draw their own card and shadow, so their whole window is client area. (The Liquid Glass
+            // launcher keeps winit's frame for its system shadow.)
+            WM_NCCALCSIZE if w.0 != 0 && (launcher == 0 || LAUNCHER_POPUP.load(Relaxed)) && !IsZoomed(hwnd).as_bool() => {
+                return LRESULT(0);
+            }
             // The window library re-applies its (hidden) title-bar style now and then; while the launcher
             // should be a plain popup, keep it one, or Windows draws a square shadow or a grey top line.
             WM_STYLECHANGING if launcher == 1 && w.0 as i32 == GWL_STYLE.0 && LAUNCHER_POPUP.load(Relaxed) => {
@@ -492,6 +513,8 @@ fn window_key(vk: u32, down: bool, time: u32) {
 pub fn watch_window(hwnd: isize, launcher: bool) {
     unsafe {
         let _ = SetWindowSubclass(HWND(hwnd as _), Some(window_keys), 1, launcher as usize);
+        // Recompute the frame now that WM_NCCALCSIZE goes through us.
+        let _ = SetWindowPos(HWND(hwnd as _), None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 }
 
