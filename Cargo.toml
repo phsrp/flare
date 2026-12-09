@@ -1,6 +1,6 @@
 [package]
 name = "flare"
-version = "2.0.2"
+version = "2.0.3"
 edition = "2024"
 description = "A Raycast-style launcher for Windows, in native Rust, with Claude and Gemini AI"
 license = "MIT"

@@ -274,6 +274,7 @@ impl Flare {
     }
 
     pub fn show(&mut self, command: Option<String>) {
+        crate::features::apps::refresh_if_stale(self);
         let fg = win::foreground();
         if fg != 0 && fg != self.hwnd && !self.overlay.owns(fg) {
             self.prev_hwnd = fg;

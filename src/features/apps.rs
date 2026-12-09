@@ -20,6 +20,7 @@ pub struct Apps {
     pub list: Vec<App>,
     rx: Option<Receiver<Vec<App>>>,
     pub indexing: bool,
+    indexed_at: Option<std::time::Instant>,
 }
 
 pub fn init(app: &mut Flare) {
@@ -34,12 +35,20 @@ pub fn reindex(app: &mut Flare) {
     let (tx, rx) = channel();
     app.st.apps.rx = Some(rx);
     app.st.apps.indexing = true;
+    app.st.apps.indexed_at = Some(std::time::Instant::now());
     let ctx = app.ctx.clone();
     std::thread::spawn(move || {
         let list = index();
         let _ = tx.send(list);
         ctx.request_repaint();
     });
+}
+
+/// Called when the launcher opens: picks up apps and games installed since the last look.
+pub fn refresh_if_stale(app: &mut Flare) {
+    if app.st.apps.indexed_at.is_none_or(|t| t.elapsed().as_secs() >= 60) {
+        reindex(app);
+    }
 }
 
 pub fn tick(app: &mut Flare) {
@@ -159,6 +168,10 @@ fn index() -> Vec<App> {
             by_name.entry(name.to_lowercase()).or_insert(App { id: format!("app:{fs}"), name, path: fs, target, icon, uwp: false, app_id: String::new() });
         }
     }
+    // Steam games: Steam only adds a Start Menu shortcut if you tick the box, so read its library too.
+    for g in steam_games() {
+        by_name.entry(g.name.to_lowercase()).or_insert(g);
+    }
     // Store apps.
     let out = crate::win::hidden("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress"]).output();
     if let Ok(o) = out {
@@ -181,6 +194,88 @@ fn index() -> Vec<App> {
     let mut list: Vec<App> = by_name.into_values().collect();
     list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     list
+}
+
+/// The quoted strings on each line of a Steam .vdf / .acf file, e.g. `"name"  "Deadlock"` -> ["name", "Deadlock"].
+fn vdf_pairs(txt: &str) -> Vec<(String, String)> {
+    txt.lines()
+        .filter_map(|l| {
+            let parts: Vec<&str> = l.split('"').collect();
+            // ["\t", key, "\t\t", value, ""]
+            (parts.len() >= 5).then(|| (parts[1].to_string(), parts[3].replace(r"\\", r"\")))
+        })
+        .collect()
+}
+
+/// Installed games from every Steam library folder, launched through Steam.
+fn steam_games() -> Vec<App> {
+    let root = crate::win::reg_string(r"Software\Valve\Steam", "SteamPath").unwrap_or_else(|| r"C:\Program Files (x86)\Steam".into());
+    let root = PathBuf::from(root.replace('/', r"\"));
+    let steam_exe = root.join("steam.exe").to_string_lossy().to_string();
+    let mut libs = vec![root.clone()];
+    if let Ok(txt) = std::fs::read_to_string(root.join(r"steamapps\libraryfolders.vdf")) {
+        for (k, v) in vdf_pairs(&txt) {
+            let p = PathBuf::from(&v);
+            if k == "path" && !libs.iter().any(|l| l.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy())) {
+                libs.push(p);
+            }
+        }
+    }
+    let mut out = vec![];
+    for lib in libs {
+        let apps = lib.join("steamapps");
+        let Ok(rd) = std::fs::read_dir(&apps) else { continue };
+        for e in rd.flatten() {
+            let f = e.file_name().to_string_lossy().to_string();
+            if !(f.starts_with("appmanifest_") && f.ends_with(".acf")) {
+                continue;
+            }
+            let Ok(txt) = std::fs::read_to_string(e.path()) else { continue };
+            let kv = vdf_pairs(&txt);
+            let get = |k: &str| kv.iter().find(|(a, _)| a.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone()).unwrap_or_default();
+            let (appid, name, dir) = (get("appid"), get("name"), get("installdir"));
+            let installed = get("StateFlags").parse::<u32>().is_ok_and(|s| s & 4 != 0);
+            // Steamworks redistributables and other tools that aren't games.
+            let tool = appid == "228980" || name.to_lowercase().contains("redistributable");
+            if appid.is_empty() || name.is_empty() || !installed || tool || skip(&name) {
+                continue;
+            }
+            let game_dir = apps.join("common").join(&dir);
+            let icon = game_exe(&game_dir, &name).unwrap_or_else(|| steam_exe.clone());
+            let url = format!("steam://rungameid/{appid}");
+            out.push(App { id: format!("steam:{appid}"), name, path: url, target: String::new(), icon, uwp: false, app_id: String::new() });
+        }
+    }
+    out
+}
+
+/// The game's own exe (for its icon): one named like the game, else the biggest, skipping helpers.
+fn game_exe(dir: &Path, name: &str) -> Option<String> {
+    let norm = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let want = [norm(name), norm(&dir.file_name()?.to_string_lossy())];
+    let junk = ["unins", "crash", "redist", "setup", "dxweb", "prereq", "anticheat", "battleye", "helper", "report", "install", "vc_", "dotnet", "launcherhelper", "console"];
+    let mut found: Vec<(bool, u64, PathBuf)> = vec![];
+    let mut dirs = vec![(dir.to_path_buf(), 0)];
+    while let Some((d, depth)) = dirs.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if depth < 3 {
+                    dirs.push((p, depth + 1));
+                }
+                continue;
+            }
+            let stem = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) || junk.iter().any(|j| stem.contains(j)) {
+                continue;
+            }
+            let named = want.iter().any(|w| !w.is_empty() && (norm(&stem) == *w || w.starts_with(&norm(&stem)) && norm(&stem).len() >= 4));
+            found.push((named, e.metadata().map(|m| m.len()).unwrap_or(0), p));
+        }
+    }
+    found.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    found.into_iter().next().map(|f| f.2.to_string_lossy().to_string())
 }
 
 pub fn open(app: &mut Flare, a: &App, admin: bool) {
