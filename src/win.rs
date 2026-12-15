@@ -448,6 +448,48 @@ pub fn reg_dword(key: &str, name: &str) -> Option<u32> {
     unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut size)).ok().ok()? };
     Some(v)
 }
+// ------------------------------------------------------------------ desktop icons
+/// The desktop's icon view (SHELLDLL_DefView) and its icon list. It lives under Progman, or under a
+/// WorkerW once a wallpaper app (Wallpaper Engine, slideshows) has split the desktop.
+fn desktop_view() -> Option<(HWND, HWND)> {
+    unsafe {
+        let class = |s: &str| wide(s);
+        let (defview, progman, worker, folder) = (class("SHELLDLL_DefView"), class("Progman"), class("WorkerW"), class("SysListView32"));
+        let find_in = |parent: HWND| FindWindowExW(Some(parent), None, PCWSTR(defview.as_ptr()), PCWSTR::null()).ok();
+        let mut view = FindWindowW(PCWSTR(progman.as_ptr()), PCWSTR::null()).ok().and_then(find_in);
+        let mut after: Option<HWND> = None;
+        while view.is_none() {
+            let Ok(w) = FindWindowExW(None, after, PCWSTR(worker.as_ptr()), PCWSTR::null()) else { break };
+            view = find_in(w);
+            after = Some(w);
+        }
+        let view = view?;
+        let list = FindWindowExW(Some(view), None, PCWSTR(folder.as_ptr()), PCWSTR::null()).ok()?;
+        Some((view, list))
+    }
+}
+/// Are the desktop icons showing? None if the desktop couldn't be found.
+pub fn desktop_icons_visible() -> Option<bool> {
+    desktop_view().map(|(_, list)| unsafe { IsWindowVisible(list).as_bool() })
+}
+/// Show or hide the desktop icons, exactly like right-click > View > Show desktop icons: Explorer
+/// saves the choice itself (HideIcons), so it lasts across restarts.
+pub fn set_desktop_icons(visible: bool) -> bool {
+    let Some((view, list)) = desktop_view() else { return false };
+    unsafe {
+        if IsWindowVisible(list).as_bool() != visible {
+            let mut r = 0usize;
+            // 0x7402 = the desktop menu's "Show desktop icons" toggle.
+            let _ = SendMessageTimeoutW(view, WM_COMMAND, WPARAM(0x7402), LPARAM(0), SMTO_ABORTIFHUNG, 2000, Some(&mut r));
+        }
+        let key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+        let hide = (!visible) as u32;
+        if reg_dword(key, "HideIcons") != Some(hide) {
+            reg_set_dword(key, "HideIcons", hide);
+        }
+        IsWindowVisible(list).as_bool() == visible
+    }
+}
 pub fn reg_string(key: &str, name: &str) -> Option<String> {
     use windows::Win32::System::Registry::*;
     let mut buf = [0u16; 1024];

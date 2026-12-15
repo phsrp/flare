@@ -4,7 +4,7 @@ use crate::win::{self, R};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-const SYSTEM: [(&str, &str, &str, Tint, &[&str], bool); 22] = [
+const SYSTEM: [(&str, &str, &str, Tint, &[&str], bool); 23] = [
     ("lock", "Lock Screen", "Lock", Tint::Gray, &["lock computer"], false),
     ("sleep", "Sleep", "Moon", Tint::Indigo, &["suspend"], false),
     ("hibernate", "Hibernate", "Moon", Tint::Indigo, &[], false),
@@ -22,6 +22,7 @@ const SYSTEM: [(&str, &str, &str, Tint, &[&str], bool); 22] = [
     ("playPause", "Play / Pause Media", "Play", Tint::Green, &["music", "pause"], false),
     ("nextTrack", "Next Track", "SkipForward", Tint::Green, &["music", "skip"], false),
     ("prevTrack", "Previous Track", "SkipBack", Tint::Green, &["music"], false),
+    ("hideDesktopIcons", "Hide Desktop Icons", "EyeOff", Tint::Blue, &["show desktop icons", "toggle desktop icons", "clean desktop"], false),
     ("showDesktop", "Show Desktop", "Monitor", Tint::Blue, &["minimize all"], false),
     ("turnOffDisplay", "Turn Off Display", "MonitorOff", Tint::Gray, &["screen off"], false),
     ("screenSaver", "Start Screen Saver", "MonitorPlay", Tint::Gray, &[], false),
@@ -156,6 +157,11 @@ pub fn run_system(app: &mut Flare, id: &str) {
             broadcast_setting_change();
             app.overlay.hud(if shown { "Hidden files hidden (refresh Explorer)" } else { "Hidden files shown (refresh Explorer)" });
         }
+        // A toggle: run it again to bring the icons back. Windows remembers the choice after a restart.
+        "hideDesktopIcons" => match win::desktop_icons_visible() {
+            Some(shown) if win::set_desktop_icons(!shown) => app.overlay.hud(if shown { "Desktop icons hidden" } else { "Desktop icons shown" }),
+            _ => app.fail("Couldn't find the desktop icons"),
+        },
         "mute" => win::tap(0xAD),
         "volumeUp" => (0..5).for_each(|_| win::tap(0xAF)),
         "volumeDown" => (0..5).for_each(|_| win::tap(0xAE)),
