@@ -7,6 +7,7 @@ pub mod dictation;
 pub mod emoji;
 pub mod extras;
 pub mod files;
+pub mod focus;
 pub mod mcp;
 pub mod notes;
 pub mod overlay;
@@ -14,7 +15,9 @@ pub mod root;
 pub mod scripts;
 pub mod settings;
 pub mod snippets;
+pub mod spotify;
 pub mod system;
+pub mod timers;
 pub mod updater;
 
 use crate::ui::Flare;
@@ -101,6 +104,9 @@ pub fn builtins() -> Vec<Command> {
     ai::commands(&mut v);
     dictation::commands(&mut v);
     settings::commands(&mut v);
+    timers::commands(&mut v);
+    focus::commands(&mut v);
+    spotify::commands(&mut v);
     updater::commands(&mut v);
     v
 }
@@ -143,6 +149,9 @@ pub fn init(app: &mut Flare) {
     ai::init(app);
     notes::init(app);
     updater::init(app);
+    focus::init(app);
+    timers::init(app);
+    spotify::init(app);
     // Automated UI checks only: FLARE_TEST_INPUT=1 FLARE_TEST_OPEN=command[:query]
     if std::env::var("FLARE_TEST_INPUT").is_ok_and(|v| v == "1") {
         if let Ok(spec) = std::env::var("FLARE_TEST_OPEN") {
@@ -172,6 +181,9 @@ pub fn tick(app: &mut Flare) {
     updater::tick(app);
     mcp::tick(app);
     scripts::tick(app);
+    timers::tick(app);
+    focus::tick(app);
+    spotify::tick(app);
     // Let the top custom view do background work (streams, timers).
     if let Some(mut v) = app.stack.pop() {
         if let Body::Custom(c) = &mut v.body {

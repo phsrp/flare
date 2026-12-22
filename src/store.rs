@@ -84,6 +84,10 @@ pub struct Settings {
     pub hotkeys: BTreeMap<String, String>,
     pub aliases: BTreeMap<String, String>,
     pub favorites: Vec<String>,
+    /// Focus mode block list: apps and sites, comma separated.
+    pub focus_block: String,
+    /// Spotify app client ID (from developer.spotify.com).
+    pub spotify_client_id: String,
     pub disabled: Vec<String>,
     pub file_roots: Vec<String>,
     pub scripts_folder: String,
@@ -133,6 +137,8 @@ impl Default for Settings {
             ]),
             aliases: BTreeMap::new(),
             favorites: vec!["clipboard-history".into(), "ai-chat".into(), "search-files".into()],
+            focus_block: String::new(),
+            spotify_client_id: String::new(),
             disabled: vec![],
             file_roots: vec![],
             scripts_folder: String::new(),

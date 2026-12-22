@@ -102,7 +102,14 @@ impl Textures {
 }
 
 pub fn load_image(path: &str, max: u32) -> Option<ColorImage> {
-    let img = image::open(path).ok()?;
+    // Web pictures (album art) are downloaded on this loader thread.
+    let img = if path.starts_with("https://") {
+        let mut r = ureq::get(path).call().ok()?;
+        let bytes = r.body_mut().with_config().limit(8 * 1024 * 1024).read_to_vec().ok()?;
+        image::load_from_memory(&bytes).ok()?
+    } else {
+        image::open(path).ok()?
+    };
     let img = if img.width() > max || img.height() > max { img.thumbnail(max, max) } else { img };
     let rgba = img.to_rgba8();
     Some(ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba))

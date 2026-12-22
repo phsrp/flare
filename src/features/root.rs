@@ -362,6 +362,9 @@ fn load(app: &mut Flare, q: &str) -> Vec<Section> {
     if let Some(r) = super::calc::evaluate(app, query) {
         sections.push(section("Calculator", vec![calc_item(r)]));
     }
+    if let Some(it) = super::timers::root_item(query) {
+        sections.push(section("Timer", vec![it]));
+    }
     if let Some(u) = url_item(query) {
         sections.push(section("", vec![u]));
     }

@@ -33,6 +33,10 @@ A fast, Raycast-style launcher for Windows with Claude and Gemini built in, writ
 - **Dictation:** hold **Ctrl+Win** and talk, or press **Win+H**. Whisper runs on your PC, then an optional AI pass removes the ums and fixes punctuation. Pick the languages you speak and it never translates.
 - **Clipboard History on Win+V:** text, images, links, colors and files, searchable, with pins. Password managers are ignored.
 - **Snippets with text expansion**, **Quicklinks**, **Emoji & Symbols**, **Floating Notes**, **Color Picker**
+- **Spotify:** search songs, artists, albums and playlists and play them, queue songs, like what's playing, and skip or pause, all from Flare.
+- **Timers and Pomodoro:** type `timer 10m tea` and press Enter. Pomodoro runs 25-minute focus sessions with breaks and tells you when to switch.
+- **Focus mode:** pick apps and sites (Discord, YouTube…) and Flare minimizes them whenever they come to the front, for as long as you choose. Pomodoro can turn it on for you while you work.
+- **Steam games** show up in search, plus **Hide Desktop Icons** and an **OLED Screen Saver** (pure black with a dim clock that moves every minute)
 - **Window management**, **Switch Windows**, **Kill Process**, system commands and Windows Settings shortcuts
 - **Script Commands** in the same format as Raycast's (PowerShell, Python, JavaScript, Batch)
 - **Themes:** Dark, Light, Rosé Pine, Rosé Pine Moon and Rosé Pine Dawn, plus an optional frosted-glass window
@@ -77,6 +81,16 @@ Just run the new `flare.exe`. It picks up your settings, API keys, clipboard his
 2. Open Flare, press **Ctrl+,** and go to the **AI** tab.
 3. Paste the key. It's saved on its own, encrypted with Windows' data protection, and only ever sent to Anthropic or Google.
 
+## Setting up Spotify
+
+Search Spotify works straight away: it opens your search in the Spotify app. To get results, playback and likes inside Flare:
+
+1. Open [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) and sign in with your Spotify account.
+2. Click **Create app**. Give it any name, set the **Redirect URI** to `http://127.0.0.1:43821/callback`, and tick **Web API**.
+3. Copy the app's **Client ID**, run **Connect Spotify** in Flare, paste it, and sign in in your browser.
+
+Playing music from Flare needs Spotify Premium (Spotify's rule for apps like this). Your sign-in is stored encrypted on your PC, and there's no secret key to keep safe.
+
 ## Setting up dictation
 
 Open **Settings → Dictation** and click **Download & Set Up**. Flare downloads [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a speech model once (about 150 MB). After that:
@@ -115,7 +129,7 @@ Every version is three numbers separated by dots, for example **2.0.0**:
 
 ## Where your data lives
 
-Everything stays on your PC in `%APPDATA%\flare`: settings, clipboard history, notes, chats (`store`), Whisper and its models (`whisper`) and your script commands (`scripts`). API keys are encrypted with your Windows account. Nothing is sent anywhere except your AI requests, to the provider you picked.
+Everything stays on your PC in `%APPDATA%\flare`: settings, clipboard history, notes, chats (`store`), Whisper and its models (`whisper`) and your script commands (`scripts`). API keys are encrypted with your Windows account. Nothing is sent anywhere except your AI requests, to the provider you picked, and Spotify requests, to Spotify, once you connect it.
 
 ## Built with
 

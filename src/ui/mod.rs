@@ -228,6 +228,7 @@ impl Flare {
         service::CFG.win_h.store(s.win_h_dictation, Relaxed);
         service::CFG.hold.store(s.dictation_hold, Relaxed);
         service::CFG.snippets.store(s.snippet_expansion, Relaxed);
+        crate::features::focus::set_list(&s.focus_block);
         self.register_hotkeys();
         let tip = format!("Flare: {}", crate::hotkey::pretty(&s.hotkey));
         service::send(service::Cmd::Tooltip(tip));
