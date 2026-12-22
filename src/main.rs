@@ -3,6 +3,7 @@
 mod brand;
 mod features;
 mod hotkey;
+mod oled;
 mod secret;
 mod selftest;
 mod service;
@@ -62,6 +63,7 @@ fn main() {
         return;
     }
     let notice = store::migrate_from_electron();
+    std::thread::spawn(features::apps::ensure_start_menu_shortcut);
     let rx = service::start();
 
     let icon = egui::IconData { rgba: brand::rgba(64), width: 64, height: 64 };

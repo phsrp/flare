@@ -4,7 +4,7 @@ use crate::win::{self, R};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-const SYSTEM: [(&str, &str, &str, Tint, &[&str], bool); 23] = [
+const SYSTEM: [(&str, &str, &str, Tint, &[&str], bool); 24] = [
     ("lock", "Lock Screen", "Lock", Tint::Gray, &["lock computer"], false),
     ("sleep", "Sleep", "Moon", Tint::Indigo, &["suspend"], false),
     ("hibernate", "Hibernate", "Moon", Tint::Indigo, &[], false),
@@ -25,6 +25,7 @@ const SYSTEM: [(&str, &str, &str, Tint, &[&str], bool); 23] = [
     ("hideDesktopIcons", "Hide Desktop Icons", "EyeOff", Tint::Blue, &["show desktop icons", "toggle desktop icons", "clean desktop"], false),
     ("showDesktop", "Show Desktop", "Monitor", Tint::Blue, &["minimize all"], false),
     ("turnOffDisplay", "Turn Off Display", "MonitorOff", Tint::Gray, &["screen off"], false),
+    ("oledSaver", "OLED Screen Saver", "MonitorOff", Tint::Purple, &["screensaver", "screen saver", "oled", "burn in", "black screen", "clock"], false),
     ("screenSaver", "Start Screen Saver", "MonitorPlay", Tint::Gray, &[], false),
     ("taskManager", "Open Task Manager", "Activity", Tint::Green, &["processes"], false),
     ("flushDns", "Flush DNS Cache", "Network", Tint::Teal, &["dns"], false),
@@ -184,6 +185,7 @@ pub fn run_system(app: &mut Flare, id: &str) {
                 }
             });
         }
+        "oledSaver" => crate::oled::start(),
         "screenSaver" => {
             let windir = std::env::var("windir").unwrap_or_else(|_| r"C:\Windows".into());
             let _ = std::process::Command::new(format!(r"{windir}\System32\scrnsave.scr")).arg("/s").spawn();

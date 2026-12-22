@@ -90,6 +90,41 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Flare is a single exe with no installer, so put it in the Start menu ourselves: then Windows search
+/// finds it. Made when missing; repointed only when its old target is gone (Flare was moved), so a
+/// second copy you run once doesn't take it over. Dev builds leave it alone.
+pub fn ensure_start_menu_shortcut() {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Shell::*;
+    use windows::core::{HSTRING, Interface};
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe_s = exe.to_string_lossy().to_string();
+    if exe_s.to_lowercase().contains(r"\target\debug\") {
+        return;
+    }
+    let Ok(ad) = std::env::var("APPDATA") else { return };
+    let lnk = PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs\Flare.lnk");
+    let lnk_s = lnk.to_string_lossy().to_string();
+    if lnk.exists() {
+        match shortcut_target(&lnk_s) {
+            Some(t) if Path::new(&t).exists() => return,
+            _ => {}
+        }
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return };
+        let _ = link.SetPath(&HSTRING::from(exe_s.as_str()));
+        if let Some(dir) = exe.parent() {
+            let _ = link.SetWorkingDirectory(&HSTRING::from(dir.to_string_lossy().as_ref()));
+        }
+        let _ = link.SetDescription(&HSTRING::from("Flare launcher"));
+        if let Ok(pf) = link.cast::<IPersistFile>() {
+            let _ = pf.Save(&HSTRING::from(lnk_s.as_str()), true);
+        }
+    }
+}
+
 /// Where a .lnk points.
 pub fn shortcut_target(lnk: &str) -> Option<String> {
     shortcut_info(lnk).map(|(t, _)| t)
