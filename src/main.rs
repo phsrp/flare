@@ -91,7 +91,12 @@ fn main() {
                 _ => 0,
             };
             let ctx = cc.egui_ctx.clone();
-            service::set_waker(move || ctx.request_repaint());
+            service::set_waker(move || {
+                // Events are handled in the UI code, which doesn't run while the window is minimized. If
+                // anything ever minimizes the launcher, bring it back (still invisible) so it hears them.
+                win::unminimize(hwnd);
+                ctx.request_repaint();
+            });
             Ok(Box::new(ui::Flare::new(cc, rx, hwnd, notice)))
         }),
     );

@@ -246,6 +246,18 @@ pub fn close_window(h: isize) {
         let _ = PostMessageW(Some(hwnd(h)), WM_CLOSE, WPARAM(0), LPARAM(0));
     }
 }
+/// The desktop itself (Explorer's shell window), 0 if Explorer isn't running.
+pub fn desktop() -> isize {
+    unsafe { GetShellWindow().0 as isize }
+}
+/// Undo a minimize without taking the focus.
+pub fn unminimize(h: isize) {
+    unsafe {
+        if IsIconic(hwnd(h)).as_bool() {
+            let _ = ShowWindow(hwnd(h), SW_SHOWNOACTIVATE);
+        }
+    }
+}
 pub fn show(h: isize, cmd: i32) {
     unsafe {
         let _ = ShowWindow(hwnd(h), SHOW_WINDOW_CMD(cmd));

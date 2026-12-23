@@ -351,8 +351,14 @@ impl Flare {
         if notes != 0 && (fg == self.hwnd || fg == 0 || fg == notes) {
             win::focus(notes);
         } else if fg == self.hwnd || fg == 0 {
+            // The app you came from may be closed by now: then the next open window gets the focus, or the
+            // desktop. Never minimize the launcher to drop it: a minimized window's UI code doesn't run,
+            // so Flare would stop hearing its own hotkey.
             if !win::focus(self.prev_hwnd) {
-                win::show(self.hwnd, 7); // SW_SHOWMINNOACTIVE-like nudge isn't needed; just drop focus
+                let next = win::list_windows().into_iter().find(|w| !w.minimized && w.hwnd != self.hwnd).map(|w| w.hwnd);
+                if !next.is_some_and(win::focus) {
+                    win::focus(win::desktop());
+                }
             }
         }
         win::set_pos(self.hwnd, -32000, -32000, self.window_size().x as i32, self.window_size().y as i32, false);
