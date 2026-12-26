@@ -129,7 +129,6 @@ impl Default for Settings {
             clipboard_ignore_apps: "1Password,KeePassXC,Bitwarden".into(),
             snippet_expansion: true,
             hotkeys: BTreeMap::from([
-                hk("clipboard-history", "Control+Shift+V"),
                 hk("wm:leftHalf", "Control+Alt+Left"),
                 hk("wm:rightHalf", "Control+Alt+Right"),
                 hk("wm:maximize", "Control+Alt+Enter"),
@@ -154,6 +153,7 @@ impl Settings {
     pub fn load() -> Settings {
         let mut s: Settings = load_or("settings", Settings::default);
         s.extra.remove("winKeyOpens"); // the Win-key launcher was dropped in 2.0.1
+        s.free_paste_plain();
         s.anthropic_key = crate::secret::reveal(&s.anthropic_key);
         s.gemini_key = crate::secret::reveal(&s.gemini_key);
         s.mcp_servers = crate::secret::reveal(&s.mcp_servers);
@@ -171,6 +171,13 @@ impl Settings {
             s.dictation_languages = vec!["en".into()];
         }
         s
+    }
+    /// Up to 2.1.1 Clipboard History took Ctrl+Shift+V by default, so "paste without formatting" never reached
+    /// any app. Drop that old default once; if you pick Ctrl+Shift+V yourself afterwards, it stays.
+    fn free_paste_plain(&mut self) {
+        if self.extra.insert("pastePlainFreed".into(), true.into()).is_none() && self.hotkeys.get("clipboard-history").is_some_and(|h| h == "Control+Shift+V") {
+            self.hotkeys.remove("clipboard-history");
+        }
     }
     pub fn save(&self) {
         let mut out = self.clone();
@@ -255,4 +262,30 @@ pub fn migrate_from_electron() -> Option<String> {
         }
     }
     Some(if lost.is_empty() { "Imported your settings from Flare 1".into() } else { format!("Imported settings; re-enter: {}", lost.join(", ")) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ctrl_shift_v_is_left_to_apps() {
+        assert!(!Settings::default().hotkeys.values().any(|h| h == "Control+Shift+V"));
+        // Settings saved by an older version: the old default goes, the other hotkeys stay.
+        let mut s = Settings::default();
+        s.hotkeys.insert("clipboard-history".into(), "Control+Shift+V".into());
+        let others = s.hotkeys.len() - 1;
+        s.free_paste_plain();
+        assert!(!s.hotkeys.contains_key("clipboard-history"));
+        assert_eq!(s.hotkeys.len(), others);
+        // Chosen on purpose later: kept, also after saving and loading.
+        s.hotkeys.insert("clipboard-history".into(), "Control+Shift+V".into());
+        let mut s: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        s.free_paste_plain();
+        assert_eq!(s.hotkeys["clipboard-history"], "Control+Shift+V");
+        // A different hotkey is never touched.
+        let mut s = Settings::default();
+        s.hotkeys.insert("clipboard-history".into(), "Control+Alt+V".into());
+        s.free_paste_plain();
+        assert_eq!(s.hotkeys["clipboard-history"], "Control+Alt+V");
+    }
 }
